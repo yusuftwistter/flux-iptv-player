@@ -1,0 +1,1440 @@
+import { create } from 'zustand';
+import { api, isTauriRuntime } from '@/services/api';
+import { playerEngine, type PlayerSnapshot } from '@/player/engine';
+import type {
+  ActiveMedia,
+  AiAction,
+  AiDailyHighlights,
+  AiRecommendation,
+  AppSettings,
+  Category,
+  Channel,
+  CreateProfileInput,
+  EpgProgram,
+  Episode,
+  HiddenCategoryEntry,
+  Profile,
+  ProfileStats,
+  ProfileSyncResult,
+  SeriesDetail,
+  SeriesItem,
+  SortOrder,
+  UpdateProfileInput,
+  VodDetail,
+  VodItem,
+  WatchProgress,
+} from '@/types/iptv';
+
+export type NavTab =
+  | 'home'
+  | 'live'
+  | 'epg'
+  | 'multiview'
+  | 'vod'
+  | 'series'
+  | 'profiles'
+  | 'settings';
+
+const DEFAULT_SETTINGS: AppSettings = {
+  hwdec: 'auto-safe',
+  deinterlace: false,
+  timeshiftCacheMb: 128,
+  timeshiftDiskCache: false,
+  catchupPreBufferMin: 1,
+  catchupPostBufferMin: 5,
+  defaultUserAgent:
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  autoReconnect: true,
+  volume: 85,
+  recordingDir: null,
+  parentalPin: null,
+  lockedCategories: [],
+  theme: 'aurora',
+  ambientGlow: true,
+  aiProvider: 'local',
+  aiApiKey: null,
+  aiModel: 'gemini-2.5-flash',
+  aiBaseUrl: null,
+};
+
+const DEFAULT_PLAYER: PlayerSnapshot = {
+  engine: 'hls-web',
+  paused: false,
+  buffering: false,
+  timePos: 0,
+  duration: 0,
+  volume: 85,
+  muted: false,
+  speed: 1,
+  deinterlace: true,
+  aspectRatio: 'auto',
+  tracks: [],
+  stats: {
+    engine: 'hls-web',
+    width: 0,
+    height: 0,
+    fps: 0,
+    videoCodec: '',
+    audioCodec: '',
+    videoBitrateKbps: 0,
+    cacheDurationSec: 0,
+    cacheUsedMb: 0,
+    hwdecCurrent: 'Otomatik',
+  },
+  error: null,
+};
+
+interface AppStore {
+  // Navigation & Global UI
+  activeTab: NavTab;
+  setActiveTab: (tab: NavTab) => void;
+  isAiPaletteOpen: boolean;
+  setAiPaletteOpen: (open: boolean) => void;
+  aiHighlights: AiDailyHighlights | null;
+  loadingAiHighlights: boolean;
+  loadAiHighlights: (forceRefresh?: boolean) => Promise<void>;
+  clearAiHighlights: () => void;
+  playAiRecommendation: (rec: AiRecommendation) => Promise<void>;
+  executeAiAction: (action: AiAction, recs?: AiRecommendation[]) => Promise<void>;
+  toast: { message: string; type: 'info' | 'success' | 'error' } | null;
+  showToast: (message: string, type?: 'info' | 'success' | 'error') => void;
+  clearToast: () => void;
+
+  // Profiles
+  profiles: Profile[];
+  activeProfileId: string | null;
+  profileStats: ProfileStats;
+  syncingProfileId: string | null;
+  syncingEpg: boolean;
+  lastSyncResult: ProfileSyncResult | null;
+
+  // Settings
+  settings: AppSettings;
+
+  // Live TV & EPG
+  liveCategories: Category[];
+  selectedLiveCategory: string;
+  liveSearch: string;
+  liveOnlyFavorites: boolean;
+  liveOnlyCatchup: boolean;
+  channels: Channel[];
+  selectedChannelForEpg: Channel | null;
+  channelEpg: EpgProgram[];
+  loadingEpg: boolean;
+
+  // VOD
+  vodCategories: Category[];
+  selectedVodCategory: string;
+  vodSearch: string;
+  vodOnlyFavorites: boolean;
+  vodSort: SortOrder;
+  vodHasMore: boolean;
+  vodItems: VodItem[];
+  selectedVod: VodItem | null;
+  selectedVodDetail: VodDetail | null;
+  loadingVodDetail: boolean;
+
+  // Series
+  seriesCategories: Category[];
+  selectedSeriesCategory: string;
+  seriesSearch: string;
+  seriesOnlyFavorites: boolean;
+  seriesSort: SortOrder;
+  seriesHasMore: boolean;
+  seriesItems: SeriesItem[];
+  selectedSeriesDetail: SeriesDetail | null;
+  loadingSeriesDetail: boolean;
+
+  // Category visibility & Parental PIN
+  hiddenCategories: HiddenCategoryEntry[];
+  pinUnlocked: boolean;
+
+  // Multi-View persistent state
+  multiViewLayout: 2 | 4;
+  multiViewSlots: (Channel | null)[];
+  multiViewAudioSlot: number;
+
+  // Continue Watching
+  continueWatching: WatchProgress[];
+
+  // Player & DVR
+  activeMedia: ActiveMedia | null;
+  previousChannel: Channel | null;
+  player: PlayerSnapshot;
+  isPlayerOpen: boolean;
+  isFullscreen: boolean;
+  isMiniPlayer: boolean;
+  isRecording: boolean;
+  recordingStartedAt: number | null;
+  showEpgDrawerInPlayer: boolean;
+
+  // Actions
+  bootstrap: () => Promise<void>;
+  setActiveProfile: (profileId: string) => Promise<void>;
+  createProfile: (input: CreateProfileInput, autoSync?: boolean) => Promise<Profile>;
+  updateProfile: (input: UpdateProfileInput, autoSync?: boolean) => Promise<Profile>;
+  createDemoProfile: () => Promise<void>;
+  deleteProfile: (profileId: string) => Promise<void>;
+  syncProfile: (profileId: string) => Promise<void>;
+  syncEpg: (profileId: string, customUrl?: string) => Promise<void>;
+  updateProfileOffset: (profileId: string, offsetMinutes: number) => Promise<void>;
+
+  loadLiveChannels: () => Promise<void>;
+  setSelectedLiveCategory: (catId: string) => void;
+  setLiveSearch: (q: string) => void;
+  setLiveOnlyFavorites: (v: boolean) => void;
+  setLiveOnlyCatchup: (v: boolean) => void;
+  selectChannelForEpg: (channel: Channel | null, forceRefresh?: boolean) => Promise<void>;
+
+  loadVodItems: (append?: boolean) => Promise<void>;
+  setSelectedVodCategory: (catId: string) => void;
+  setVodSearch: (q: string) => void;
+  setVodOnlyFavorites: (v: boolean) => void;
+  setVodSort: (sort: SortOrder) => void;
+  setSelectedVod: (vod: VodItem | null) => void;
+  openVodDetail: (vod: VodItem) => Promise<void>;
+  closeVodDetail: () => void;
+
+  loadSeriesItems: (append?: boolean) => Promise<void>;
+  setSelectedSeriesCategory: (catId: string) => void;
+  setSeriesSearch: (q: string) => void;
+  setSeriesOnlyFavorites: (v: boolean) => void;
+  setSeriesSort: (sort: SortOrder) => void;
+  openSeriesDetail: (series: SeriesItem) => Promise<void>;
+  closeSeriesDetail: () => void;
+
+  toggleCategoryHidden: (kind: 'live' | 'vod' | 'series', categoryId: string) => Promise<void>;
+  unlockParentalPin: (pin: string) => boolean;
+  lockParentalPin: () => void;
+  toggleWatched: (itemType: 'vod' | 'episode', itemId: string) => Promise<void>;
+
+  setMultiViewLayout: (layout: 2 | 4) => void;
+  setMultiViewSlot: (index: number, channel: Channel | null) => void;
+  setMultiViewAudioSlot: (index: number) => void;
+  clearMultiViewSlots: () => void;
+
+  loadContinueWatching: () => Promise<void>;
+  removeContinueWatching: (id: string) => Promise<void>;
+  toggleFavorite: (kind: 'live' | 'vod' | 'series', itemId: string) => Promise<void>;
+
+  // Player & DVR Actions
+  playLiveChannel: (channel: Channel) => Promise<void>;
+  playPreviousChannel: () => Promise<void>;
+  zapChannel: (delta: number) => Promise<void>;
+  retryActiveMedia: () => Promise<void>;
+  startRecording: () => Promise<void>;
+  stopRecording: () => Promise<void>;
+  setIsMiniPlayer: (mini: boolean) => void;
+  playCatchupProgram: (channel: Channel, program: EpgProgram, seekOffsetSec?: number) => Promise<void>;
+  playTimeshiftAtClock: (channel: Channel, targetUnixTs: number) => Promise<void>;
+  startOverCurrentProgram: () => Promise<void>;
+  returnToLive: () => Promise<void>;
+  playVod: (vod: VodItem, resumeSec?: number) => Promise<void>;
+  playEpisode: (series: SeriesItem, episode: Episode, nextEpisode?: Episode | null, resumeSec?: number) => Promise<void>;
+  playFromWatchProgress: (wp: WatchProgress) => Promise<void>;
+  closePlayer: () => Promise<void>;
+  setShowEpgDrawerInPlayer: (open: boolean) => void;
+  setIsFullscreen: (fs: boolean) => void;
+  persistCurrentProgress: () => Promise<void>;
+  saveSettings: (next: AppSettings) => Promise<void>;
+}
+
+let progressTimer: ReturnType<typeof setInterval> | null = null;
+let engineUnsub: (() => void) | null = null;
+
+export const useAppStore = create<AppStore>((set, get) => ({
+  activeTab: 'live',
+  setActiveTab: (tab) => set({ activeTab: tab }),
+  isAiPaletteOpen: false,
+  setAiPaletteOpen: (open) => set({ isAiPaletteOpen: open }),
+  aiHighlights: null,
+  loadingAiHighlights: false,
+  toast: null,
+  showToast: (message, type = 'info') => {
+    set({ toast: { message, type } });
+    setTimeout(() => {
+      if (get().toast?.message === message) {
+        set({ toast: null });
+      }
+    }, 4500);
+  },
+  clearToast: () => set({ toast: null }),
+
+  profiles: [],
+  activeProfileId: null,
+  profileStats: { liveCount: 0, timeshiftCount: 0, vodCount: 0, seriesCount: 0 },
+  syncingProfileId: null,
+  syncingEpg: false,
+  lastSyncResult: null,
+  settings: DEFAULT_SETTINGS,
+
+  liveCategories: [],
+  selectedLiveCategory: 'ALL',
+  liveSearch: '',
+  liveOnlyFavorites: false,
+  liveOnlyCatchup: false,
+  channels: [],
+  selectedChannelForEpg: null,
+  channelEpg: [],
+  loadingEpg: false,
+
+  vodCategories: [],
+  selectedVodCategory: 'ALL',
+  vodSearch: '',
+  vodOnlyFavorites: false,
+  vodSort: 'recent',
+  vodHasMore: false,
+  vodItems: [],
+  selectedVod: null,
+  selectedVodDetail: null,
+  loadingVodDetail: false,
+
+  seriesCategories: [],
+  selectedSeriesCategory: 'ALL',
+  seriesSearch: '',
+  seriesOnlyFavorites: false,
+  seriesSort: 'recent',
+  seriesHasMore: false,
+  seriesItems: [],
+  selectedSeriesDetail: null,
+  loadingSeriesDetail: false,
+
+  hiddenCategories: [],
+  pinUnlocked: false,
+
+  multiViewLayout: 4,
+  multiViewSlots: [null, null, null, null],
+  multiViewAudioSlot: 0,
+
+  continueWatching: [],
+
+  activeMedia: null,
+  previousChannel: null,
+  player: DEFAULT_PLAYER,
+  isPlayerOpen: false,
+  isFullscreen: false,
+  isMiniPlayer: false,
+  isRecording: false,
+  recordingStartedAt: null,
+  showEpgDrawerInPlayer: false,
+
+  bootstrap: async () => {
+    if (!engineUnsub) {
+      engineUnsub = playerEngine.subscribe((partial) => {
+        set((state) => ({
+          player: { ...state.player, ...partial },
+        }));
+      });
+    }
+
+    if (!isTauriRuntime()) {
+      set({ activeTab: 'profiles' });
+      return;
+    }
+
+    try {
+      const [settings, profiles] = await Promise.all([
+        api.getSettings().catch(() => DEFAULT_SETTINGS),
+        api.listProfiles().catch(() => []),
+      ]);
+
+      set({
+        settings,
+        profiles,
+        player: {
+          ...get().player,
+          volume: settings.volume,
+          deinterlace: settings.deinterlace,
+        },
+      });
+
+      if (profiles.length > 0) {
+        const savedId = localStorage.getItem('fluxiptv_active_profile');
+        const chosen = profiles.find((p) => p.id === savedId) ?? profiles[0];
+        await get().setActiveProfile(chosen.id);
+      } else {
+        set({ activeTab: 'profiles' });
+      }
+    } catch (err) {
+      get().showToast(`Başlatma hatası: ${String(err)}`, 'error');
+    }
+  },
+
+  setActiveProfile: async (profileId) => {
+    localStorage.setItem('fluxiptv_active_profile', profileId);
+    // Restore saved Multi-View slots for this profile
+    let restoredLayout: 2 | 4 = 4;
+    let restoredSlots: (Channel | null)[] = [null, null, null, null];
+    try {
+      const raw = localStorage.getItem(`fluxiptv_multiview_${profileId}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { layout?: 2 | 4; slots?: (Channel | null)[] };
+        if (parsed.layout === 2 || parsed.layout === 4) restoredLayout = parsed.layout;
+        if (Array.isArray(parsed.slots) && parsed.slots.length === 4) {
+          restoredSlots = parsed.slots;
+        }
+      }
+    } catch {
+      // Ignore malformed storage
+    }
+    set({
+      activeProfileId: profileId,
+      multiViewLayout: restoredLayout,
+      multiViewSlots: restoredSlots,
+      multiViewAudioSlot: 0,
+      selectedLiveCategory: 'ALL',
+      liveOnlyCatchup: false,
+      liveOnlyFavorites: false,
+      liveSearch: '',
+      selectedVodCategory: 'ALL',
+      selectedSeriesCategory: 'ALL',
+      selectedChannelForEpg: null,
+      channelEpg: [],
+      selectedSeriesDetail: null,
+    });
+
+    try {
+      const [stats, liveCats, vodCats, seriesCats, hiddenCats] = await Promise.all([
+        api
+          .getProfileStats(profileId)
+          .catch(() => ({ liveCount: 0, timeshiftCount: 0, vodCount: 0, seriesCount: 0 })),
+        api.listCategories(profileId, 'live'),
+        api.listCategories(profileId, 'vod'),
+        api.listCategories(profileId, 'series'),
+        api.listHiddenCategories(profileId).catch(() => []),
+      ]);
+      set({
+        profileStats: stats,
+        liveCategories: liveCats,
+        vodCategories: vodCats,
+        seriesCategories: seriesCats,
+        hiddenCategories: hiddenCats,
+      });
+      await Promise.all([
+        get().loadLiveChannels(),
+        get().loadVodItems(false),
+        get().loadSeriesItems(false),
+        get().loadContinueWatching(),
+      ]);
+
+      // Silent background EPG refresh if stale (> 6 hours)
+      const epgKey = `fluxiptv_epg_synced_${profileId}`;
+      const lastEpg = Number(localStorage.getItem(epgKey) || 0);
+      if (Date.now() - lastEpg > 6 * 3600 * 1000 && stats.liveCount > 0) {
+        localStorage.setItem(epgKey, String(Date.now()));
+        void api
+          .syncEpg(profileId)
+          .then(() => get().loadLiveChannels())
+          .catch(() => {});
+      }
+    } catch (err) {
+      get().showToast(`Profil yüklenemedi: ${String(err)}`, 'error');
+    }
+  },
+
+  createProfile: async (input, autoSync = true) => {
+    const profile = await api.createProfile(input);
+    const profiles = await api.listProfiles();
+    set({ profiles });
+    if (autoSync) {
+      await get().syncProfile(profile.id);
+    } else {
+      await get().setActiveProfile(profile.id);
+    }
+    return profile;
+  },
+
+  updateProfile: async (input, autoSync = true) => {
+    const profile = await api.updateProfile(input);
+    const profiles = await api.listProfiles();
+    set({ profiles });
+    get().showToast('Profil bilgileri güncellendi.', 'success');
+    if (autoSync) {
+      await get().syncProfile(profile.id);
+    } else if (get().activeProfileId === profile.id) {
+      await get().setActiveProfile(profile.id);
+    }
+    return profile;
+  },
+
+  createDemoProfile: async () => {
+    try {
+      const profile = await api.createDemoProfile();
+      const profiles = await api.listProfiles();
+      set({ profiles, activeTab: 'live' });
+      await get().setActiveProfile(profile.id);
+      get().showToast(
+        'Demo profili oluşturuldu! Catch-up kanalları, geçmiş EPG ve VOD filmler hazır.',
+        'success',
+      );
+    } catch (err) {
+      get().showToast(`Demo profili oluşturulamadı: ${String(err)}`, 'error');
+    }
+  },
+
+  deleteProfile: async (profileId) => {
+    await api.deleteProfile(profileId);
+    const profiles = await api.listProfiles();
+    set({ profiles });
+    if (get().activeProfileId === profileId) {
+      if (profiles.length > 0) {
+        await get().setActiveProfile(profiles[0].id);
+      } else {
+        set({
+          activeProfileId: null,
+          channels: [],
+          vodItems: [],
+          seriesItems: [],
+          continueWatching: [],
+        });
+      }
+    }
+    get().showToast('Profil silindi.', 'info');
+  },
+
+  syncProfile: async (profileId) => {
+    set({ syncingProfileId: profileId });
+    try {
+      const result = await api.syncProfile(profileId);
+      const profiles = await api.listProfiles();
+      set({ profiles, lastSyncResult: result, syncingProfileId: null });
+      await get().setActiveProfile(profileId);
+      get().showToast(
+        `Senkronizasyon tamamlandı: ${result.liveCount} kanal (${result.catchupChannelCount} geri sarılabilir), ${result.vodCount} film, ${result.seriesCount} dizi.`,
+        'success',
+      );
+    } catch (err) {
+      set({ syncingProfileId: null });
+      get().showToast(`Senkronizasyon hatası: ${String(err)}`, 'error');
+    }
+  },
+
+  syncEpg: async (profileId, customUrl) => {
+    set({ syncingEpg: true });
+    try {
+      const count = await api.syncEpg(profileId, customUrl);
+      set({ syncingEpg: false });
+      await get().loadLiveChannels();
+      if (get().selectedChannelForEpg) {
+        await get().selectChannelForEpg(get().selectedChannelForEpg, false);
+      }
+      get().showToast(`EPG güncellendi: ${count.toLocaleString('tr-TR')} program yüklendi.`, 'success');
+    } catch (err) {
+      set({ syncingEpg: false });
+      get().showToast(`EPG hatası: ${String(err)}`, 'error');
+    }
+  },
+
+  updateProfileOffset: async (profileId, offsetMinutes) => {
+    await api.updateProfileOffset(profileId, offsetMinutes);
+    const profiles = await api.listProfiles();
+    set({ profiles });
+    get().showToast(`EPG / Catch-up saat ofseti ${offsetMinutes} dk olarak güncellendi.`, 'success');
+  },
+
+  loadLiveChannels: async () => {
+    const {
+      activeProfileId,
+      selectedLiveCategory,
+      liveSearch,
+      liveOnlyFavorites,
+      liveOnlyCatchup,
+    } = get();
+    if (!activeProfileId) return;
+    try {
+      const channels = await api.listChannels({
+        profileId: activeProfileId,
+        categoryId: selectedLiveCategory === 'ALL' ? null : selectedLiveCategory,
+        search: liveSearch || null,
+        onlyFavorites: liveOnlyFavorites,
+        onlyCatchup: liveOnlyCatchup,
+      });
+      set({ channels });
+    } catch (err) {
+      console.error(err);
+    }
+  },
+
+  setSelectedLiveCategory: (catId) => {
+    set({ selectedLiveCategory: catId });
+    void get().loadLiveChannels();
+  },
+  setLiveSearch: (q) => {
+    set({ liveSearch: q });
+    void get().loadLiveChannels();
+  },
+  setLiveOnlyFavorites: (v) => {
+    set({ liveOnlyFavorites: v });
+    void get().loadLiveChannels();
+  },
+  setLiveOnlyCatchup: (v) => {
+    set({ liveOnlyCatchup: v });
+    void get().loadLiveChannels();
+  },
+
+  selectChannelForEpg: async (channel, forceRefresh = false) => {
+    if (!channel) {
+      set({ selectedChannelForEpg: null, channelEpg: [], loadingEpg: false });
+      return;
+    }
+    set({ selectedChannelForEpg: channel, loadingEpg: true });
+    try {
+      const epg = await api.getChannelEpg(
+        channel.profileId,
+        channel.id,
+        Math.max(3, channel.catchupDays || 3),
+        forceRefresh,
+      );
+      set({ channelEpg: epg, loadingEpg: false });
+    } catch {
+      set({ channelEpg: [], loadingEpg: false });
+    }
+  },
+
+  loadVodItems: async (append = false) => {
+    const {
+      activeProfileId,
+      selectedVodCategory,
+      vodSearch,
+      vodOnlyFavorites,
+      vodSort,
+      vodItems,
+    } = get();
+    if (!activeProfileId) return;
+    const pageSize = 240;
+    const offset = append ? vodItems.length : 0;
+    try {
+      const batch = await api.listVodItems({
+        profileId: activeProfileId,
+        categoryId: selectedVodCategory === 'ALL' ? null : selectedVodCategory,
+        search: vodSearch || null,
+        onlyFavorites: vodOnlyFavorites,
+        sortBy: vodSort,
+        limit: pageSize,
+        offset,
+      });
+      set({
+        vodItems: append ? [...vodItems, ...batch] : batch,
+        vodHasMore: batch.length === pageSize,
+      });
+    } catch (err) {
+      console.error(err);
+    }
+  },
+
+  setSelectedVodCategory: (catId) => {
+    set({ selectedVodCategory: catId });
+    void get().loadVodItems(false);
+  },
+  setVodSearch: (q) => {
+    set({ vodSearch: q });
+    void get().loadVodItems(false);
+  },
+  setVodOnlyFavorites: (v) => {
+    set({ vodOnlyFavorites: v });
+    void get().loadVodItems(false);
+  },
+  setVodSort: (sort) => {
+    set({ vodSort: sort });
+    void get().loadVodItems(false);
+  },
+  setSelectedVod: (vod) => set({ selectedVod: vod }),
+  openVodDetail: async (vod) => {
+    set({ selectedVod: vod, selectedVodDetail: null, loadingVodDetail: true });
+    try {
+      const detail = await api.getVodDetail(vod.profileId, vod.streamId);
+      set({
+        selectedVod: detail.vod,
+        selectedVodDetail: detail,
+        loadingVodDetail: false,
+      });
+    } catch {
+      set({ loadingVodDetail: false });
+    }
+  },
+  closeVodDetail: () =>
+    set({ selectedVod: null, selectedVodDetail: null, loadingVodDetail: false }),
+
+  loadSeriesItems: async (append = false) => {
+    const {
+      activeProfileId,
+      selectedSeriesCategory,
+      seriesSearch,
+      seriesOnlyFavorites,
+      seriesSort,
+      seriesItems,
+    } = get();
+    if (!activeProfileId) return;
+    const pageSize = 240;
+    const offset = append ? seriesItems.length : 0;
+    try {
+      const batch = await api.listSeriesItems({
+        profileId: activeProfileId,
+        categoryId: selectedSeriesCategory === 'ALL' ? null : selectedSeriesCategory,
+        search: seriesSearch || null,
+        onlyFavorites: seriesOnlyFavorites,
+        sortBy: seriesSort,
+        limit: pageSize,
+        offset,
+      });
+      set({
+        seriesItems: append ? [...seriesItems, ...batch] : batch,
+        seriesHasMore: batch.length === pageSize,
+      });
+    } catch (err) {
+      console.error(err);
+    }
+  },
+
+  setSelectedSeriesCategory: (catId) => {
+    set({ selectedSeriesCategory: catId });
+    void get().loadSeriesItems(false);
+  },
+  setSeriesSearch: (q) => {
+    set({ seriesSearch: q });
+    void get().loadSeriesItems(false);
+  },
+  setSeriesOnlyFavorites: (v) => {
+    set({ seriesOnlyFavorites: v });
+    void get().loadSeriesItems(false);
+  },
+  setSeriesSort: (sort) => {
+    set({ seriesSort: sort });
+    void get().loadSeriesItems(false);
+  },
+
+  toggleCategoryHidden: async (kind, categoryId) => {
+    const { activeProfileId, hiddenCategories } = get();
+    if (!activeProfileId) return;
+    const alreadyHidden = hiddenCategories.some(
+      (h) => h.kind === kind && h.categoryId === categoryId,
+    );
+    await api.setCategoryHidden(activeProfileId, kind, categoryId, !alreadyHidden);
+    const updated = await api.listHiddenCategories(activeProfileId);
+    set({ hiddenCategories: updated });
+    get().showToast(
+      alreadyHidden ? 'Kategori tekrar görünür yapıldı.' : 'Kategori gizlendi.',
+      'info',
+    );
+  },
+
+  unlockParentalPin: (pin) => {
+    const configured = get().settings.parentalPin;
+    if (!configured || pin === configured) {
+      set({ pinUnlocked: true });
+      get().showToast('Ebeveyn kilidi açıldı.', 'success');
+      return true;
+    }
+    get().showToast('PIN kodu hatalı.', 'error');
+    return false;
+  },
+
+  lockParentalPin: () => {
+    set({ pinUnlocked: false });
+    get().showToast('Ebeveyn kilidi kilitlendi.', 'info');
+  },
+
+  setMultiViewLayout: (layout) => {
+    const { activeProfileId, multiViewSlots } = get();
+    set({ multiViewLayout: layout });
+    if (activeProfileId) {
+      localStorage.setItem(
+        `fluxiptv_multiview_${activeProfileId}`,
+        JSON.stringify({ layout, slots: multiViewSlots }),
+      );
+    }
+  },
+
+  setMultiViewSlot: (index, channel) => {
+    const { activeProfileId, multiViewLayout, multiViewSlots } = get();
+    const next = [...multiViewSlots];
+    next[index] = channel;
+    set({
+      multiViewSlots: next,
+      ...(channel ? { multiViewAudioSlot: index } : {}),
+    });
+    if (activeProfileId) {
+      localStorage.setItem(
+        `fluxiptv_multiview_${activeProfileId}`,
+        JSON.stringify({ layout: multiViewLayout, slots: next }),
+      );
+    }
+  },
+
+  setMultiViewAudioSlot: (index) => set({ multiViewAudioSlot: index }),
+
+  clearMultiViewSlots: () => {
+    const { activeProfileId, multiViewLayout } = get();
+    const empty: (Channel | null)[] = [null, null, null, null];
+    set({ multiViewSlots: empty, multiViewAudioSlot: 0 });
+    if (activeProfileId) {
+      localStorage.setItem(
+        `fluxiptv_multiview_${activeProfileId}`,
+        JSON.stringify({ layout: multiViewLayout, slots: empty }),
+      );
+    }
+    get().showToast('Çoklu ekran slotları temizlendi.', 'info');
+  },
+
+  toggleWatched: async (itemType, itemId) => {
+    const { activeProfileId, selectedVod, selectedVodDetail, selectedSeriesDetail } = get();
+    if (!activeProfileId) return;
+    const watched = await api.toggleWatched(activeProfileId, itemType, itemId);
+    if (itemType === 'vod') {
+      set((s) => ({
+        vodItems: s.vodItems.map((v) =>
+          v.streamId === itemId
+            ? { ...v, isWatched: watched, progressSec: watched ? null : v.progressSec }
+            : v,
+        ),
+      }));
+      if (selectedVod && selectedVod.streamId === itemId) {
+        const nextVod = {
+          ...selectedVod,
+          isWatched: watched,
+          progressSec: watched ? null : selectedVod.progressSec,
+        };
+        set({
+          selectedVod: nextVod,
+          selectedVodDetail: selectedVodDetail
+            ? { ...selectedVodDetail, vod: nextVod }
+            : null,
+        });
+      }
+    } else if (selectedSeriesDetail) {
+      set({
+        selectedSeriesDetail: {
+          ...selectedSeriesDetail,
+          seasons: selectedSeriesDetail.seasons.map((se) => ({
+            ...se,
+            episodes: se.episodes.map((ep) =>
+              ep.id === itemId
+                ? { ...ep, isWatched: watched, progressSec: watched ? null : ep.progressSec }
+                : ep,
+            ),
+          })),
+        },
+      });
+    }
+    await get().loadContinueWatching();
+    get().showToast(watched ? 'İzlendi olarak işaretlendi.' : 'İzlendi işareti kaldırıldı.', 'info');
+  },
+
+  openSeriesDetail: async (series) => {
+    set({ loadingSeriesDetail: true, selectedSeriesDetail: null });
+    try {
+      const detail = await api.getSeriesDetail(series.profileId, series.seriesId);
+      set({ selectedSeriesDetail: detail, loadingSeriesDetail: false });
+    } catch (err) {
+      set({ loadingSeriesDetail: false });
+      get().showToast(`Dizi detayları alınamadı: ${String(err)}`, 'error');
+    }
+  },
+
+  closeSeriesDetail: () => set({ selectedSeriesDetail: null }),
+
+  loadContinueWatching: async () => {
+    const { activeProfileId } = get();
+    if (!activeProfileId) return;
+    try {
+      const list = await api.listContinueWatching(activeProfileId);
+      set({ continueWatching: list });
+    } catch (err) {
+      console.error(err);
+    }
+  },
+
+  removeContinueWatching: async (id) => {
+    const target = get().continueWatching.find((w) => w.id === id);
+    await api.removeWatchProgress(id);
+    await Promise.all([get().loadContinueWatching(), get().loadVodItems()]);
+
+    // Clear progress on currently open movie modal or series detail view immediately
+    if (target) {
+      const { selectedVod, selectedVodDetail, selectedSeriesDetail } = get();
+      if (selectedVod && selectedVod.streamId === target.itemId) {
+        const clearedVod = { ...selectedVod, progressSec: null, durationSec: null };
+        set({
+          selectedVod: clearedVod,
+          selectedVodDetail: selectedVodDetail
+            ? { ...selectedVodDetail, vod: clearedVod }
+            : null,
+        });
+      }
+      if (selectedSeriesDetail && target.itemType === 'episode') {
+        set({
+          selectedSeriesDetail: {
+            ...selectedSeriesDetail,
+            seasons: selectedSeriesDetail.seasons.map((s) => ({
+              ...s,
+              episodes: s.episodes.map((ep) =>
+                ep.id === target.itemId
+                  ? { ...ep, progressSec: null, totalDurationSec: null }
+                  : ep,
+              ),
+            })),
+          },
+        });
+      }
+    }
+    get().showToast('İzleme konumu sıfırlandı.', 'info');
+  },
+
+  toggleFavorite: async (kind, itemId) => {
+    try {
+      const nextFav = await api.toggleFavorite(kind, itemId);
+      if (kind === 'live') {
+        set((s) => ({
+          channels: s.channels.map((c) =>
+            c.id === itemId ? { ...c, isFavorite: nextFav } : c,
+          ),
+        }));
+      } else if (kind === 'vod') {
+        set((s) => ({
+          vodItems: s.vodItems.map((v) =>
+            v.id === itemId ? { ...v, isFavorite: nextFav } : v,
+          ),
+        }));
+      } else {
+        set((s) => ({
+          seriesItems: s.seriesItems.map((sr) =>
+            sr.id === itemId ? { ...sr, isFavorite: nextFav } : sr,
+          ),
+        }));
+      }
+    } catch (err) {
+      get().showToast(`Favori güncellenemedi: ${String(err)}`, 'error');
+    }
+  },
+
+  // ─── Playback & DVR Actions ──────────────────────────────────────────────
+
+  playLiveChannel: async (channel) => {
+    const { settings, profiles, activeMedia, isRecording } = get();
+    if (isRecording) {
+      await get().stopRecording();
+    }
+    const prevCh =
+      activeMedia?.channel && activeMedia.channel.id !== channel.id
+        ? activeMedia.channel
+        : get().previousChannel;
+
+    const profile = profiles.find((p) => p.id === channel.profileId);
+    const media: ActiveMedia = {
+      mode: 'live',
+      title: channel.name,
+      subtitle: channel.currentProgram?.title ?? 'Canlı Yayın',
+      streamUrl: channel.streamUrl,
+      poster: channel.logo,
+      profileId: channel.profileId,
+      channel,
+      userAgent: profile?.userAgent || settings.defaultUserAgent,
+    };
+
+    set({ activeMedia: media, previousChannel: prevCh, isPlayerOpen: true });
+    void get().selectChannelForEpg(channel, false);
+
+    if (isTauriRuntime()) {
+      void api
+        .saveWatchProgress({
+          profileId: channel.profileId,
+          itemType: 'live',
+          itemId: channel.streamId,
+          title: channel.name,
+          subtitle: channel.currentProgram?.title ?? 'Canlı TV',
+          poster: channel.logo ?? null,
+          streamUrl: channel.streamUrl,
+          positionSec: 0,
+          durationSec: 0,
+        })
+        .then(() => get().loadContinueWatching())
+        .catch(() => {});
+    }
+
+    await playerEngine.load({
+      url: channel.streamUrl,
+      userAgent: media.userAgent,
+      isLive: true,
+      settings,
+    });
+    startProgressAutoSaver(get);
+  },
+
+  playPreviousChannel: async () => {
+    const { previousChannel } = get();
+    if (!previousChannel) return;
+    await get().playLiveChannel(previousChannel);
+  },
+
+  zapChannel: async (delta) => {
+    const { channels, activeMedia } = get();
+    if (!activeMedia?.channel || channels.length < 2) return;
+    const idx = channels.findIndex((c) => c.id === activeMedia.channel?.id);
+    if (idx === -1) return;
+    const nextIdx = (idx + delta + channels.length) % channels.length;
+    await get().playLiveChannel(channels[nextIdx]);
+  },
+
+  retryActiveMedia: async () => {
+    const { activeMedia, settings, player } = get();
+    if (!activeMedia) return;
+    const isLive = activeMedia.mode === 'live';
+    await playerEngine.load({
+      url: activeMedia.streamUrl,
+      userAgent: activeMedia.userAgent,
+      startSec: !isLive && player.timePos > 5 ? player.timePos : activeMedia.resumeSec,
+      isLive,
+      settings,
+    });
+  },
+
+  startRecording: async () => {
+    const { activeMedia } = get();
+    if (!activeMedia) return;
+    try {
+      const path = await api.mpvStartRecording(activeMedia.title);
+      set({ isRecording: true, recordingStartedAt: Math.floor(Date.now() / 1000) });
+      get().showToast(`Kayıt başlatıldı: ${path}`, 'success');
+    } catch (err) {
+      get().showToast(`Kayıt başlatılamadı: ${String(err)}`, 'error');
+    }
+  },
+
+  stopRecording: async () => {
+    try {
+      const saved = await api.mpvStopRecording();
+      set({ isRecording: false, recordingStartedAt: null });
+      if (saved) {
+        get().showToast(`Kayıt tamamlandı: ${saved}`, 'success');
+      }
+    } catch {
+      set({ isRecording: false, recordingStartedAt: null });
+    }
+  },
+
+  setIsMiniPlayer: (mini) => set({ isMiniPlayer: mini }),
+
+  playCatchupProgram: async (channel, program, seekOffsetSec = 0) => {
+    const { settings, profiles } = get();
+    const profile = profiles.find((p) => p.id === channel.profileId);
+    try {
+      const resolved = await api.resolveCatchup({
+        profileId: channel.profileId,
+        channelId: channel.id,
+        startTs: program.startTs,
+        endTs: program.endTs,
+        seekOffsetSec,
+      });
+
+      const media: ActiveMedia = {
+        mode: 'catchup',
+        title: `${channel.name} — ${program.title}`,
+        subtitle: `Tekrar Oynatma (${resolved.protocol.toUpperCase()})`,
+        streamUrl: resolved.url,
+        poster: channel.logo,
+        profileId: channel.profileId,
+        channel,
+        catchupProgram: program,
+        catchupResolved: resolved,
+        userAgent: profile?.userAgent || settings.defaultUserAgent,
+      };
+
+      set({ activeMedia: media, isPlayerOpen: true });
+      await playerEngine.load({
+        url: resolved.url,
+        userAgent: media.userAgent,
+        isLive: false,
+        settings,
+      });
+      startProgressAutoSaver(get);
+    } catch (err) {
+      get().showToast(`Tekrar oynatma başlatılamadı: ${String(err)}`, 'error');
+    }
+  },
+
+  playTimeshiftAtClock: async (channel, targetUnixTs) => {
+    const hasArchive = Boolean(
+      channel.tvArchive || channel.catchupDays > 0 || channel.catchupType,
+    );
+    if (!hasArchive) {
+      get().showToast('Bu kanal Timeshift (geri sarma) desteklemiyor.', 'info');
+      return;
+    }
+
+    const now = Math.floor(Date.now() / 1000);
+    // If target clock is within 20s of live edge, jump straight to live
+    if (targetUnixTs >= now - 20) {
+      await get().playLiveChannel(channel);
+      return;
+    }
+
+    const maxBackDays = Math.max(1, channel.catchupDays || 7);
+    const earliestAllowed = now - maxBackDays * 86400;
+    const clampedStart = Math.max(earliestAllowed, Math.floor(targetUnixTs));
+
+    const { channelEpg, settings, profiles } = get();
+    const matchingProg =
+      channelEpg.find((p) => p.startTs <= clampedStart && p.endTs > clampedStart) ?? null;
+    const endTs = matchingProg
+      ? Math.min(matchingProg.endTs, now)
+      : Math.min(clampedStart + 7200, now);
+
+    const profile = profiles.find((p) => p.id === channel.profileId);
+    try {
+      const resolved = await api.resolveCatchup({
+        profileId: channel.profileId,
+        channelId: channel.id,
+        startTs: clampedStart,
+        endTs: Math.max(clampedStart + 120, endTs),
+        seekOffsetSec: 0,
+      });
+
+      const media: ActiveMedia = {
+        mode: 'catchup',
+        title: matchingProg ? `${channel.name} — ${matchingProg.title}` : channel.name,
+        subtitle: matchingProg
+          ? `Timeshift • ${matchingProg.title}`
+          : 'Saat Bazlı Timeshift Oynatma',
+        streamUrl: resolved.url,
+        poster: channel.logo,
+        profileId: channel.profileId,
+        channel,
+        catchupProgram: matchingProg,
+        catchupResolved: {
+          ...resolved,
+          startTs: clampedStart,
+          endTs: Math.max(clampedStart + 120, endTs),
+        },
+        userAgent: profile?.userAgent || settings.defaultUserAgent,
+      };
+
+      set({ activeMedia: media, isPlayerOpen: true });
+      await playerEngine.load({
+        url: resolved.url,
+        userAgent: media.userAgent,
+        isLive: false,
+        settings,
+      });
+      startProgressAutoSaver(get);
+    } catch (err) {
+      get().showToast(`Timeshift başlatılamadı: ${String(err)}`, 'error');
+    }
+  },
+
+  startOverCurrentProgram: async () => {
+    const { activeMedia, channelEpg } = get();
+    const channel = activeMedia?.channel;
+    if (!channel) return;
+
+    const hasArchive = Boolean(
+      channel.tvArchive || channel.catchupDays > 0 || channel.catchupType,
+    );
+    if (!hasArchive) {
+      get().showToast('Bu kanal Timeshift desteklemiyor.', 'info');
+      return;
+    }
+
+    const now = Math.floor(Date.now() / 1000);
+    const current =
+      channelEpg.find((p) => p.startTs <= now && p.endTs > now) ?? channel.currentProgram;
+
+    if (!current) {
+      get().showToast('Aktif program bilgisi (EPG) bulunamadı; saat seçerek geri sarabilirsiniz.', 'info');
+      return;
+    }
+
+    await get().playCatchupProgram(channel, current, 0);
+    get().showToast(`"${current.title}" başından başlatılıyor...`, 'success');
+  },
+
+  returnToLive: async () => {
+    const { activeMedia } = get();
+    if (!activeMedia?.channel) return;
+    await get().playLiveChannel(activeMedia.channel);
+    get().showToast('Canlı yayına dönüldü.', 'info');
+  },
+
+  playVod: async (vod, resumeSec) => {
+    const { settings, profiles } = get();
+    const profile = profiles.find((p) => p.id === vod.profileId);
+    const startAt = resumeSec ?? (vod.progressSec && vod.progressSec > 10 ? vod.progressSec : 0);
+
+    const media: ActiveMedia = {
+      mode: 'vod',
+      title: vod.name,
+      subtitle: [vod.year, vod.genre].filter(Boolean).join(' • ') || 'Film',
+      streamUrl: vod.streamUrl,
+      poster: vod.poster,
+      profileId: vod.profileId,
+      vod,
+      resumeSec: startAt,
+      userAgent: profile?.userAgent || settings.defaultUserAgent,
+    };
+
+    set({
+      activeMedia: media,
+      isPlayerOpen: true,
+      selectedVod: null,
+      selectedVodDetail: null,
+    });
+    await playerEngine.load({
+      url: vod.streamUrl,
+      userAgent: media.userAgent,
+      startSec: startAt,
+      isLive: false,
+      settings,
+    });
+    startProgressAutoSaver(get);
+  },
+
+  playEpisode: async (series, episode, nextEpisode = null, resumeSec) => {
+    const { settings, profiles } = get();
+    const profile = profiles.find((p) => p.id === series.profileId);
+    const startAt =
+      resumeSec ?? (episode.progressSec && episode.progressSec > 10 ? episode.progressSec : 0);
+
+    const media: ActiveMedia = {
+      mode: 'episode',
+      title: `${series.name} — S${String(episode.seasonNum).padStart(2, '0')}E${String(
+        episode.episodeNum,
+      ).padStart(2, '0')}`,
+      subtitle: episode.title,
+      streamUrl: episode.streamUrl,
+      poster: episode.thumbnail || series.poster,
+      profileId: series.profileId,
+      series,
+      episode,
+      nextEpisode,
+      resumeSec: startAt,
+      userAgent: profile?.userAgent || settings.defaultUserAgent,
+    };
+
+    set({ activeMedia: media, isPlayerOpen: true });
+    await playerEngine.load({
+      url: episode.streamUrl,
+      userAgent: media.userAgent,
+      startSec: startAt,
+      isLive: false,
+      settings,
+    });
+    startProgressAutoSaver(get);
+  },
+
+  playFromWatchProgress: async (wp) => {
+    const { settings, profiles, channels, vodItems } = get();
+    if (wp.itemType === 'live') {
+      const ch = channels.find((c) => c.streamId === wp.itemId);
+      if (ch) {
+        await get().playLiveChannel(ch);
+        return;
+      }
+    }
+    if (wp.itemType === 'vod') {
+      const v = vodItems.find((item) => item.streamId === wp.itemId);
+      if (v) {
+        await get().playVod(v, wp.positionSec);
+        return;
+      }
+    }
+    const profile = profiles.find((p) => p.id === wp.profileId);
+    const media: ActiveMedia = {
+      mode: wp.itemType === 'live' ? 'live' : wp.itemType === 'episode' ? 'episode' : 'vod',
+      title: wp.title,
+      subtitle: wp.subtitle ?? undefined,
+      streamUrl: wp.streamUrl,
+      poster: wp.poster,
+      profileId: wp.profileId,
+      resumeSec: wp.positionSec,
+      userAgent: profile?.userAgent || settings.defaultUserAgent,
+    };
+    set({ activeMedia: media, isPlayerOpen: true });
+    await playerEngine.load({
+      url: wp.streamUrl,
+      userAgent: media.userAgent,
+      startSec: wp.positionSec > 10 ? wp.positionSec : 0,
+      isLive: wp.itemType === 'live',
+      settings,
+    });
+    startProgressAutoSaver(get);
+  },
+
+  persistCurrentProgress: async () => {
+    const { activeMedia, player } = get();
+    if (!activeMedia || !isTauriRuntime()) return;
+    if (activeMedia.mode !== 'vod' && activeMedia.mode !== 'episode') return;
+    if (player.timePos < 5) return;
+
+    const itemId =
+      activeMedia.mode === 'vod'
+        ? activeMedia.vod?.streamId ?? activeMedia.streamUrl
+        : activeMedia.episode?.id ?? activeMedia.streamUrl;
+
+    try {
+      await api.saveWatchProgress({
+        profileId: activeMedia.profileId,
+        itemType: activeMedia.mode === 'vod' ? 'vod' : 'episode',
+        itemId,
+        seriesId: activeMedia.series?.seriesId ?? null,
+        title: activeMedia.title,
+        subtitle: activeMedia.subtitle ?? null,
+        poster: activeMedia.poster ?? null,
+        streamUrl: activeMedia.streamUrl,
+        positionSec: player.timePos,
+        durationSec: player.duration,
+      });
+    } catch {
+      // Non-fatal
+    }
+  },
+
+  closePlayer: async () => {
+    if (get().isRecording) {
+      await get().stopRecording();
+    }
+    await get().persistCurrentProgress();
+    if (progressTimer) {
+      clearInterval(progressTimer);
+      progressTimer = null;
+    }
+    await playerEngine.stop();
+    set({
+      isPlayerOpen: false,
+      activeMedia: null,
+      showEpgDrawerInPlayer: false,
+      isMiniPlayer: false,
+    });
+    await Promise.all([get().loadContinueWatching(), get().loadVodItems(false)]);
+  },
+
+  setShowEpgDrawerInPlayer: (open) => set({ showEpgDrawerInPlayer: open }),
+  setIsFullscreen: (fs) => set({ isFullscreen: fs }),
+
+  loadAiHighlights: async (forceRefresh = false) => {
+    const { activeProfileId } = get();
+    if (!activeProfileId || !isTauriRuntime()) return;
+    set({ loadingAiHighlights: true });
+    try {
+      const data = await api.aiDailyHighlights(activeProfileId, forceRefresh);
+      set({ aiHighlights: data, loadingAiHighlights: false });
+    } catch (err) {
+      set({ loadingAiHighlights: false });
+      get().showToast(`AI önerileri alınamadı: ${String(err)}`, 'error');
+    }
+  },
+
+  clearAiHighlights: () => set({ aiHighlights: null }),
+
+  playAiRecommendation: async (rec) => {
+    const { activeProfileId, channels, vodItems, seriesItems } = get();
+    if (!activeProfileId) return;
+
+    if (rec.kind === 'live') {
+      let ch = channels.find((c) => c.id === rec.id);
+      if (!ch && isTauriRuntime()) {
+        const fetched = await api.listChannels({
+          profileId: activeProfileId,
+          search: rec.name,
+        });
+        ch = fetched.find((c) => c.id === rec.id) ?? fetched[0];
+      }
+      if (ch) {
+        set({ isAiPaletteOpen: false });
+        await get().playLiveChannel(ch);
+        return;
+      }
+    } else if (rec.kind === 'vod') {
+      let vod = vodItems.find((v) => v.id === rec.id);
+      if (!vod && isTauriRuntime()) {
+        const fetched = await api.listVodItems({
+          profileId: activeProfileId,
+          search: rec.name,
+          limit: 30,
+        });
+        vod = fetched.find((v) => v.id === rec.id) ?? fetched[0];
+      }
+      if (vod) {
+        set({ isAiPaletteOpen: false, activeTab: 'vod' });
+        await get().openVodDetail(vod);
+        return;
+      }
+    } else if (rec.kind === 'series') {
+      let ser = seriesItems.find((s) => s.id === rec.id);
+      if (!ser && isTauriRuntime()) {
+        const fetched = await api.listSeriesItems({
+          profileId: activeProfileId,
+          search: rec.name,
+          limit: 30,
+        });
+        ser = fetched.find((s) => s.id === rec.id) ?? fetched[0];
+      }
+      if (ser) {
+        set({ isAiPaletteOpen: false, activeTab: 'series' });
+        await get().openSeriesDetail(ser);
+        return;
+      }
+    }
+
+    get().showToast(`'${rec.name}' kataloğunuzda bulunamadı.`, 'error');
+  },
+
+  executeAiAction: async (action, recs = []) => {
+    switch (action.actionType) {
+      case 'set_volume': {
+        if (typeof action.number === 'number') {
+          const clamped = Math.max(0, Math.min(100, Math.round(action.number)));
+          await playerEngine.setVolume(clamped);
+          const nextSettings = { ...get().settings, volume: clamped };
+          set({ settings: nextSettings });
+          if (isTauriRuntime()) {
+            void api.saveSettings(nextSettings);
+          }
+          get().showToast(`Ses seviyesi %${clamped} olarak ayarlandı.`, 'success');
+        }
+        break;
+      }
+      case 'switch_tab':
+      case 'open_multiview': {
+        const tab = (
+          action.actionType === 'open_multiview'
+            ? 'multiview'
+            : action.value ?? 'home'
+        ) as NavTab;
+        set({ activeTab: tab, isAiPaletteOpen: false });
+        break;
+      }
+      case 'play_live':
+      case 'play_vod':
+      case 'open_series': {
+        const matched =
+          recs.find((r) => action.targetId && r.id === action.targetId) ??
+          recs.find(
+            (r) =>
+              action.targetName &&
+              r.name.toLowerCase().includes(action.targetName.toLowerCase()),
+          ) ??
+          recs[0];
+        if (matched) {
+          await get().playAiRecommendation(matched);
+        }
+        break;
+      }
+    }
+  },
+
+  saveSettings: async (next) => {
+    set({ settings: next });
+    if (isTauriRuntime()) {
+      await api.saveSettings(next);
+    }
+    await playerEngine.setDeinterlace(next.deinterlace);
+    await playerEngine.setVolume(next.volume);
+    get().showToast('Ayarlar kaydedildi.', 'success');
+  },
+}));
+
+function startProgressAutoSaver(get: () => AppStore) {
+  if (progressTimer) clearInterval(progressTimer);
+  progressTimer = setInterval(() => {
+    void get().persistCurrentProgress();
+  }, 6000);
+}

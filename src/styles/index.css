@@ -1,0 +1,173 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background: transparent !important;
+    color: #f1f5f9;
+    font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    user-select: none;
+  }
+
+  /* Custom sleek scrollbars */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.22);
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(56, 189, 248, 0.45);
+  }
+}
+
+/* ─── Theme System (AI Aurora / Midnight / OLED / Cinema) ─── */
+.app-shell {
+  position: relative;
+  background-color: #060911;
+  transition: background-color 0.25s ease;
+}
+
+.app-sidebar {
+  background-color: #080b12;
+  transition: background-color 0.25s ease, border-color 0.25s ease;
+}
+
+.app-main {
+  position: relative;
+  background: transparent;
+}
+
+/* Theme: AI Aurora (Default — matches Flux IPTV Player cyan-violet logo) */
+[data-theme='aurora'] .app-shell {
+  background-color: #050814;
+  background-image:
+    radial-gradient(ellipse 68% 52% at 14% -8%, rgba(56, 189, 248, 0.14), transparent 62%),
+    radial-gradient(ellipse 56% 48% at 92% 6%, rgba(139, 92, 246, 0.15), transparent 60%),
+    radial-gradient(ellipse 50% 42% at 72% 100%, rgba(14, 165, 233, 0.08), transparent 60%);
+}
+
+[data-theme='aurora'] .app-sidebar {
+  background: linear-gradient(180deg, rgba(8, 12, 26, 0.88) 0%, rgba(7, 10, 21, 0.94) 100%);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-color: rgba(99, 102, 241, 0.18);
+}
+
+/* Theme: Midnight (Classic Deep Slate) */
+[data-theme='midnight'] .app-shell {
+  background-color: #060911;
+}
+
+[data-theme='midnight'] .app-sidebar {
+  background-color: #080b12;
+}
+
+/* Theme: OLED Pure Black */
+[data-theme='oled'] .app-shell {
+  background-color: #000000;
+}
+
+[data-theme='oled'] .app-sidebar {
+  background-color: #030305;
+  border-color: rgba(255, 255, 255, 0.09);
+}
+
+/* Theme: Cinema Amber */
+[data-theme='cinema'] .app-shell {
+  background-color: #0a0806;
+  background-image:
+    radial-gradient(ellipse 65% 48% at 18% -6%, rgba(245, 158, 11, 0.11), transparent 60%),
+    radial-gradient(ellipse 50% 45% at 88% 12%, rgba(217, 119, 6, 0.09), transparent 60%);
+}
+
+[data-theme='cinema'] .app-sidebar {
+  background: linear-gradient(180deg, rgba(16, 12, 9, 0.92) 0%, rgba(10, 8, 6, 0.96) 100%);
+  border-color: rgba(245, 158, 11, 0.16);
+}
+
+/* Subtle animated AI gradient border / glow helpers */
+.ai-glow-card {
+  position: relative;
+  background: linear-gradient(135deg, rgba(14, 22, 42, 0.85), rgba(15, 18, 36, 0.82));
+  border: 1px solid rgba(56, 189, 248, 0.24);
+  box-shadow:
+    0 12px 36px -14px rgba(56, 189, 248, 0.22),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.06);
+}
+
+.ai-pill-btn {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.18), rgba(139, 92, 246, 0.2));
+  border: 1px solid rgba(99, 102, 241, 0.35);
+  box-shadow: 0 0 22px -6px rgba(56, 189, 248, 0.35);
+}
+
+.ai-pill-btn:hover {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(139, 92, 246, 0.3));
+  border-color: rgba(56, 189, 248, 0.55);
+}
+
+/* Transparent video viewport mode when native libmpv renders underneath WebView */
+.mpv-transparent-stage {
+  background: transparent !important;
+}
+
+/* Subtle glassmorphic panel */
+.glass-panel {
+  background: rgba(10, 14, 26, 0.82);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.glass-hud {
+  background: linear-gradient(
+    to top,
+    rgba(6, 9, 15, 0.94) 0%,
+    rgba(6, 9, 15, 0.72) 55%,
+    rgba(6, 9, 15, 0) 100%
+  );
+}
+
+.glass-hud-top {
+  background: linear-gradient(
+    to bottom,
+    rgba(6, 9, 15, 0.88) 0%,
+    rgba(6, 9, 15, 0.45) 60%,
+    rgba(6, 9, 15, 0) 100%
+  );
+}
+
+/* Range slider styling for DVR timeline */
+input[type='range'].dvr-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range'].dvr-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #38bdf8;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.7);
+  transition: transform 0.12s ease;
+}
+
+input[type='range'].dvr-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.22);
+}

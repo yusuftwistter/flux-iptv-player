@@ -1,0 +1,166 @@
+<div align="center">
+  <img src="src/assets/logo.png" alt="Flux IPTV Player Logo" width="112" height="112" />
+  <h1>Flux IPTV Player</h1>
+  <p>
+    <strong>Windows ve Linux için <code>libmpv</code> GPU motorlu, Timeshift/Catch-up, EPG, Çoklu Ekran, canlı önizleme ve yapay zeka destekli modern masaüstü IPTV oynatıcı.</strong>
+  </p>
+
+  <p>
+    <img src="https://img.shields.io/badge/Tauri-v2-24C8D8?style=flat-square&logo=tauri&logoColor=white" alt="Tauri v2" />
+    <img src="https://img.shields.io/badge/Rust-Backend-orange?style=flat-square&logo=rust&logoColor=white" alt="Rust" />
+    <img src="https://img.shields.io/badge/React-19%20%2B%20TypeScript-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19" />
+    <img src="https://img.shields.io/badge/Tailwind%20CSS-v4-38BDF8?style=flat-square&logo=tailwindcss&logoColor=white" alt="Tailwind CSS v4" />
+    <img src="https://img.shields.io/badge/Engine-libmpv%20GPU-8B5CF6?style=flat-square" alt="libmpv GPU" />
+    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-0EA5E9?style=flat-square" alt="Windows & Linux" />
+  </p>
+</div>
+
+---
+
+## Öne Çıkan Özellikler
+
+### Oynatma Motoru & Yayın Desteği
+- **Doğrudan Rust FFI `libmpv` GPU Motoru:** Windows'ta `D3D11VA / NVDEC`, Linux'ta `VA-API / NVDEC` donanım hızlandırmalı oynatma. RAW MPEG-TS (`.ts`), HLS (`.m3u8`), HEVC (H.265), AV1, AC3/EAC3 çoklu ses (otomatik Türkçe/İngilizce önceliği + stereo downmix) ve gömülü/harici altyazı desteği.
+- **Tek Dosya Taşınabilir Windows `.exe`:** `libmpv-2.dll` derleme sırasında `.exe` içine gömülür; ekstra klasör veya kurulum gerektirmeden tek dosya olarak çalışır.
+- **Otomatik Yeniden Bağlanma & Hızlı Kanal Geçişi:** Canlı yayın kopmalarında otomatik toparlanma; oynatıcı içi hızlı kanal çekmecesi (`C`), zapping (`PageUp/Down`), kanal numarası (`0-9`) ve önceki kanala dönüş (`Backspace`).
+- **Canlı DVR Kayıt & Mini Oynatıcı (PiP):** İzlediğiniz canlı yayını tek tıkla (`● Kaydet`) diske kaydetme ve her zaman üstte kalan Mini Player modu.
+
+### Timeshift / Catch-up & Canlı TV
+- **Saat Bazlı Timeshift & Tekrar İzleme:**
+  - **Xtream Codes API** (`tv_archive`, `timeshift` endpoint'leri, otomatik port/protokol denemesi)
+  - **M3U / M3U8 Catch-up** (`default`, `append`, `shift`, `flussonic`, `xc`)
+  - Timeshift destekleyen kanallarda **saat seçerek geri sarma**, **Baştan İzle (Start Over)**, hız ayarı ve tek tıkla **Canlıya Dön**; desteklemeyen kanallarda yalnızca sade canlı saat ve oynat/durdur kontrolleri.
+- **Sağ Panel Canlı Mini Önizleme:** Kanal listesinde ve EPG rehberinde gezerken seçili kanalı anında küçük ekranda (16:9) önizleme, ses/duraklatma kontrolü ve çift tıkla tam ekran `libmpv` oynatıcıya geçiş.
+- **Yatay TV Rehberi (EPG Grid) & XMLTV (`.xml` / `.xml.gz`):** Saat ofseti ayarlı tam program rehberi.
+- **Kalıcı Çoklu Ekran (Multi-View):** Aynı anda 2 veya 4 kanalı yan yana izleme, tek tıkla aktif ses ekranını değiştirme ve sekmeler arası geçişte ekranları kaybetmeden koruma.
+
+### Film (VOD) & Dizi Kütüphanesi
+- **İzlemeye Devam Et & Otomatik İzlenme:** SQLite üzerinde saniye bazlı kayıt, `%93+` izlenince otomatik tamamlandı işaretleme, dizilerde Netflix tarzı sonraki bölüm geri sayımı.
+- **YouTube Fragman Desteği:** Film ve dizi detay ekranından tek tıkla uygulama içi fragman oynatma.
+- **Türkçe Karakter Duyarlı Arama & Sıralama:** Özel SQLite `tr_norm` fonksiyonu ile `İ/ı/Ş/Ğ/Ü/Ö/Ç` tam uyumlu hızlı arama ve sınırsız kaydırma.
+
+### Yapay Zeka (AI) & Modern Temalar
+- **`Ctrl+K` AI Akıllı Asistan ("Ne İzlesem?"):** Tüm kataloğunuzdaki canlı kanallar, aktif EPG yayınları, filmler ve diziler üzerinden gerçek (uydurma olmayan) öneriler ve doğal Türkçe komutlar (*"2024 sonrası 7.5+ puanlı gerilim filmi öner"*, *"Şu an hangi spor kanallarında maç var?"*, *"Sesi 60 yap"*).
+- **AI Film/Dizi Analizi & Benzer Yapımlar:** Mevcut açıklamayı tekrar etmeden süre/tempo analizi, Vikipedi arka plan bilgisi, ruh hali etiketleri ve kataloğunuzdaki aynı oyuncu/yönetmen/türden tıklanabilir benzer yapımlar.
+- **AI Günün Seçkisi:** Ana Sayfa'da izleme geçmişi, aktif canlı yayınlar ve yüksek puanlı içeriklerden 5'li karma öneri küratörü.
+- **Esnek AI Altyapısı:** Anahtarsız **Yerel Akıllı Motor** ile kutudan çıktığı gibi çalışır; Ayarlar'dan **Google Gemini**, **Ollama (Yerel/İnternetsiz)**, **OpenAI** veya **OpenRouter** bağlanabilir.
+- **4 Modern Tema + Dinamik Ortam Işığı:** `AI Aurora` (cam derinliği ve mavi-mor geçiş), `Klasik Gece`, `OLED Siyah` ve `Sinema Amber`.
+
+### Gizlilik, Yönetim & Yedekleme
+- **Ebeveyn PIN Kilidi & Kategori Gizleme:** 4 haneli PIN ile istenen kategorileri kilitleme ve gereksiz kategorileri gizleme.
+- **`.fluxbackup` Yedekleme:** Profilleri, ayarları ve izleme geçmişini tek dosyaya dışa/içe aktarma.
+
+---
+
+## Ekran Görüntüleri
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/home.jpg" alt="Ana Sayfa - Genel Bakış" />
+      <p align="center"><sub><b>Ana Sayfa:</b> Genel bakış, İzlemeye Devam Et ve Son İzlenen Kanallar</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/live-tv.png" alt="Canlı TV ve Program Rehberi" />
+      <p align="center"><sub><b>Canlı TV &amp; EPG:</b> Kategori/kanal listesi, canlı önizleme ve program rehberi</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/multiview.jpg" alt="Çoklu Ekran (Multi-View)" />
+      <p align="center"><sub><b>Çoklu Ekran (Multi-View):</b> Aynı anda 2 veya 4 canlı kanal izleme</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/vod-ai.jpg" alt="Film Detay ve AI Analizi" />
+      <p align="center"><sub><b>Film/Dizi Detay &amp; AI Analizi:</b> Dinamik ortam ışığı, fragman ve AI değerlendirmesi</sub></p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Klavye Kısayolları
+
+| Kısayol | İşlev |
+| :--- | :--- |
+| `Ctrl + K` | AI Akıllı Asistan & Keşif Paneli |
+| `Space` / `K` | Durdur / Başlat |
+| `C` | Oynatıcı İçi Hızlı Kanal Çekmecesi |
+| `PageUp` / `PageDown` | Sonraki / Önceki Kanal (Zapping) |
+| `0 – 9` | Kanal Numarasıyla Doğrudan Geçiş |
+| `Backspace` | Önceki Kanala Dön |
+| `←` / `→` | VOD: `10 sn` • Timeshift: `1 dk` geri/ileri |
+| `Shift + ←` / `→` | VOD: `1 dk` • Timeshift: `5 dk` geri/ileri |
+| `L` | Canlı Yayına Dön (Timeshift) |
+| `E` | Program Rehberi (EPG) Çekmecesi |
+| `F` | Tam Ekran Aç / Kapat |
+| `↑` / `↓` / `M` | Ses Artır / Azalt / Sessize Al |
+| `I` | Teknik Yayın Bilgisi (Çözünürlük, Codec, Bitrate, FPS) |
+
+---
+
+## Proje Mimarisi
+
+```text
+flux-iptv-player/
+├── src/                         # React 19 + TypeScript + Tailwind CSS v4
+│   ├── assets/logo.png          # Birleşik Flux IPTV Player uygulama logosu
+│   ├── components/
+│   │   ├── ai/                  # Ctrl+K AI Asistan & Film/Dizi AI Analiz kartı
+│   │   ├── common/              # Fragman modalı
+│   │   ├── layout/              # Sol menü (Sidebar)
+│   │   ├── live/                # Sağ panel canlı mini önizleme oynatıcısı
+│   │   └── player/              # Şeffaf GPU oynatıcı HUD, Timeshift, DVR, PiP
+│   ├── pages/                   # Ana Sayfa, Canlı TV, EPG Grid, Çoklu Ekran, VOD, Diziler, Profiller, Ayarlar
+│   ├── player/engine.ts         # Hibrit libmpv + HLS.js oynatıcı köprüsü
+│   ├── services/api.ts          # Tauri IPC istemcisi
+│   └── store/useAppStore.ts     # Zustand uygulama durumu
+├── src-tauri/                   # Rust + Tauri v2 arka uç
+│   ├── src/
+│   │   ├── ai/                  # Yerel + Gemini/Ollama/OpenAI/OpenRouter AI motoru
+│   │   ├── catchup/             # Xtream & M3U Catch-up/Timeshift URL çözücü
+│   │   ├── commands/            # Tauri IPC komutları
+│   │   ├── db/                  # SQLite şeması, Türkçe arama (tr_norm) ve AI önbellek
+│   │   ├── mpv/                 # Doğrudan Rust FFI libmpv oynatma & DVR kontrolcüsü
+│   │   ├── parsers/             # M3U/M3U8 & XMLTV (.xml/.xml.gz) ayrıştırıcılar
+│   │   └── xtream/              # Xtream Codes API istemcisi (otomatik port/protokol desteği)
+│   ├── icons/                   # Çoklu çözünürlüklü uygulama simgeleri
+│   └── lib/                     # Windows derlemesi için libmpv-2.dll konumu (README'ye bakın)
+├── scripts/                     # Windows geliştirme & paketleme betikleri
+└── .github/workflows/build.yml  # Windows & Linux CI/CD derleme hattı
+```
+
+---
+
+## Geliştirme & Derleme
+
+### Gereksinimler
+- **Ortak:** Node.js `20+`, Rust (`rustup`)
+- **Windows:** Visual Studio C++ Build Tools, WebView2 ve `src-tauri/lib/libmpv-2.dll` (bkz. [src-tauri/lib/README.md](src-tauri/lib/README.md))
+- **Linux (Ubuntu / Debian):**
+  ```bash
+  sudo apt update
+  sudo apt install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libmpv-dev
+  ```
+
+### Komutlar
+```bash
+# 1. Frontend bağımlılıklarını kurun
+npm install
+
+# 2. Geliştirme modunda çalıştırın
+npm run tauri dev
+
+# 3. Rust birim testlerini çalıştırın (M3U, XMLTV, Catch-up, AI, libmpv)
+cargo test --manifest-path src-tauri/Cargo.toml
+
+# 4. Üretim derlemesi (Frontend + Gömülü Rust Release)
+npm run build
+cargo build --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
+```
+
+---
+
+<div align="center">
+  <sub><strong>Flux IPTV Player</strong> — Bu uygulama herhangi bir IPTV yayını veya kanal listesi sağlamaz; yalnızca kullanıcıların kendi M3U / Xtream kaynaklarını oynatmak için geliştirilmiş bir masaüstü oynatıcıdır.</sub>
+</div>

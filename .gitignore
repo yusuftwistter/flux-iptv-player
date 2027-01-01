@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# Build outputs & binaries (>100 MB GitHub limit)
+dist/
+release/
+src-tauri/target/
+src-tauri/gen/
+
+# Native libmpv binaries (download separately or via CI; >100 MB on Windows)
+src-tauri/lib/*.dll
+src-tauri/lib/*.so
+src-tauri/lib/*.dylib
+src-tauri/lib/*.a
+src-tauri/lib/*.lib
+
+# Local runtime & OS artifacts
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.log
+.DS_Store
+Thumbs.db
+.env
+.env.local

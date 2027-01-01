@@ -1,0 +1,39 @@
+[package]
+name = "fluxiptv"
+version = "1.0.0"
+description = "Professional Cross-Platform IPTV Player for Windows and Linux"
+authors = ["FluxIPTV"]
+edition = "2021"
+
+[lib]
+name = "fluxiptv_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# Used for production builds where Vite dev server is not running
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+flate2 = "1"
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-opener = "2"
+libloading = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+rusqlite = { version = "0.32", features = ["bundled", "functions"] }
+raw-window-handle = "0.6"
+chrono = { version = "0.4", features = ["serde"] }
+quick-xml = "0.37"
+flate2 = "1"
+uuid = { version = "1", features = ["v4"] }
+url = "2"
+base64 = "0.22"
+thiserror = "2"
+dirs = "5"
