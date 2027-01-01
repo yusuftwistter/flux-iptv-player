@@ -41,9 +41,11 @@ export const HomePage: React.FC = () => {
   const catchupChannels = channels.filter(
     (c) => c.tvArchive || c.catchupDays > 0 || c.catchupType,
   );
-  const vodContinue = continueWatching.filter(
-    (w) => w.itemType === 'vod' || w.itemType === 'episode',
-  );
+  const vodContinue = continueWatching.filter((w, index, list) => {
+    if (w.itemType !== 'vod' && w.itemType !== 'episode') return false;
+    const key = w.streamUrl || `${w.itemType}:${w.itemId}`;
+    return list.findIndex((item) => (item.streamUrl || `${item.itemType}:${item.itemId}`) === key) === index;
+  });
   const recentChannels = continueWatching.filter((w) => w.itemType === 'live');
 
   if (!activeProfile) {

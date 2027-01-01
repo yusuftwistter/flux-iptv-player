@@ -175,6 +175,12 @@ export const EpgGridPage: React.FC = () => {
                     {formatClock(ts)}
                   </div>
                 ))}
+                {nowOffsetPx !== null && (
+                  <div
+                    className="pointer-events-none absolute bottom-0 top-0 z-10 w-0.5 bg-rose-500"
+                    style={{ left: `${nowOffsetPx}px` }}
+                  />
+                )}
               </div>
             </div>
 
@@ -235,21 +241,38 @@ export const EpgGridPage: React.FC = () => {
                       className="relative h-16 shrink-0"
                       style={{ width: `${totalWidth}px` }}
                     >
+                      {hourMarks.map((ts) => (
+                        <div
+                          key={`${channel.id}-${ts}`}
+                          className="pointer-events-none absolute bottom-0 top-0 border-l border-slate-800/40"
+                          style={{
+                            left: `${((ts - windowStart) / WINDOW_SEC) * totalWidth}px`,
+                          }}
+                        />
+                      ))}
                       {programs.length === 0 ? (
                         <div className="flex h-full items-center px-4 text-[11px] text-slate-600">
                           Program rehberi bilgisi yok
                         </div>
                       ) : (
-                        programs.map((prog) => {
+                        programs
+                          .filter((prog, index, list) => {
+                            const key = `${prog.startTs}|${prog.endTs}|${prog.title}`;
+                            return (
+                              list.findIndex(
+                                (item) => `${item.startTs}|${item.endTs}|${item.title}` === key,
+                              ) === index
+                            );
+                          })
+                          .map((prog) => {
                           const clampedStart = Math.max(prog.startTs, windowStart);
                           const clampedEnd = Math.min(prog.endTs, windowStart + WINDOW_SEC);
                           if (clampedEnd <= clampedStart) return null;
 
                           const leftPx = ((clampedStart - windowStart) / WINDOW_SEC) * totalWidth;
-                          const widthPx = Math.max(
-                            44,
-                            ((clampedEnd - clampedStart) / WINDOW_SEC) * totalWidth - 3,
-                          );
+                          const slotPx = ((clampedEnd - clampedStart) / WINDOW_SEC) * totalWidth;
+                          const widthPx = Math.max(3, slotPx - 2);
+                          const compact = widthPx < 78;
                           const isNow = prog.startTs <= nowTs && prog.endTs > nowTs;
                           const isPast = prog.endTs <= nowTs;
                           const canReplay = hasArchive && (isPast || isNow);
@@ -266,7 +289,9 @@ export const EpgGridPage: React.FC = () => {
                                 }
                               }}
                               style={{ left: `${leftPx}px`, width: `${widthPx}px` }}
-                              className={`absolute bottom-1.5 top-1.5 overflow-hidden rounded-xl border px-2.5 py-1.5 text-left transition ${
+                              className={`absolute bottom-1.5 top-1.5 overflow-hidden rounded-lg border text-left transition ${
+                                compact ? 'px-0.5 py-1' : 'px-2.5 py-1.5'
+                              } ${
                                 isNow
                                   ? 'border-sky-500/60 bg-sky-500/15 hover:bg-sky-500/25'
                                   : canReplay
@@ -277,17 +302,21 @@ export const EpgGridPage: React.FC = () => {
                                 prog.endTs,
                               )})`}
                             >
-                              <div className="flex items-center justify-between gap-1 text-[10px]">
-                                <span className="font-mono text-slate-400">
-                                  {formatClock(prog.startTs)}
-                                </span>
-                                {canReplay && (
-                                  <RotateCcw className="h-2.5 w-2.5 shrink-0 text-emerald-300" />
-                                )}
-                              </div>
-                              <p className="truncate text-xs font-semibold text-slate-100">
-                                {prog.title}
-                              </p>
+                              {!compact && (
+                                <>
+                                  <div className="flex items-center justify-between gap-1 text-[10px]">
+                                    <span className="font-mono text-slate-400">
+                                      {formatClock(prog.startTs)}
+                                    </span>
+                                    {canReplay && (
+                                      <RotateCcw className="h-2.5 w-2.5 shrink-0 text-emerald-300" />
+                                    )}
+                                  </div>
+                                  <p className="truncate text-xs font-semibold text-slate-100">
+                                    {prog.title}
+                                  </p>
+                                </>
+                              )}
                             </button>
                           );
                         })

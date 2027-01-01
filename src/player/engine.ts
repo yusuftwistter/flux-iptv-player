@@ -403,8 +403,8 @@ class FluxPlayerEngine {
         if (seq !== this.loadSeq) return;
         video.volume = Math.min(1, Math.max(0, this.volume / 100));
         video.muted = this.muted;
-        if (opts.startSec && opts.startSec > 2) {
-          video.currentTime = opts.startSec;
+        if (!opts.isLive) {
+          video.currentTime = Math.max(0, opts.startSec ?? 0);
         }
         video.play().catch(() => {});
         this.updateWebTracks();
@@ -430,11 +430,12 @@ class FluxPlayerEngine {
       });
     } else {
       video.src = opts.url;
-      if (opts.startSec && opts.startSec > 2) {
+      if (!opts.isLive) {
+        const startAt = Math.max(0, opts.startSec ?? 0);
         video.addEventListener(
           'loadedmetadata',
           () => {
-            video.currentTime = opts.startSec!;
+            video.currentTime = startAt;
           },
           { once: true },
         );

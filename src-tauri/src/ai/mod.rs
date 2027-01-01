@@ -2965,6 +2965,9 @@ mod tests {
             genre: Some("Belgesel".into()),
             last_modified: None,
             is_favorite: false,
+            progress_sec: None,
+            duration_sec: None,
+            continue_label: None,
         }];
         db.replace_profile_content(&prof.id, &[], &[], &vods, &series)
             .unwrap();

@@ -353,6 +353,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
             next.stats.width === state.player.stats.width &&
             next.stats.height === state.player.stats.height &&
             next.stats.fps === state.player.stats.fps &&
+            next.stats.cacheDurationSec === state.player.stats.cacheDurationSec &&
+            next.stats.videoBitrateKbps === state.player.stats.videoBitrateKbps &&
             next.engine === state.player.engine
           ) {
             return state;
@@ -884,12 +886,18 @@ export const useAppStore = create<AppStore>((set, get) => ({
   removeContinueWatching: async (id) => {
     const target = get().continueWatching.find((w) => w.id === id);
     await api.removeWatchProgress(id);
-    await Promise.all([get().loadContinueWatching(), get().loadVodItems()]);
+    await Promise.all([
+      get().loadContinueWatching(),
+      get().loadVodItems(),
+      get().loadSeriesItems(false),
+    ]);
 
-    // Clear progress on currently open movie modal or series detail view immediately
     if (target) {
       const { selectedVod, selectedVodDetail, selectedSeriesDetail } = get();
-      if (selectedVod && selectedVod.streamId === target.itemId) {
+      if (
+        selectedVod &&
+        (selectedVod.streamId === target.itemId || selectedVod.streamUrl === target.streamUrl)
+      ) {
         const clearedVod = { ...selectedVod, progressSec: null, durationSec: null };
         set({
           selectedVod: clearedVod,
@@ -899,19 +907,37 @@ export const useAppStore = create<AppStore>((set, get) => ({
         });
       }
       if (selectedSeriesDetail && target.itemType === 'episode') {
-        set({
-          selectedSeriesDetail: {
-            ...selectedSeriesDetail,
-            seasons: selectedSeriesDetail.seasons.map((s) => ({
-              ...s,
-              episodes: s.episodes.map((ep) =>
-                ep.id === target.itemId
-                  ? { ...ep, progressSec: null, totalDurationSec: null }
-                  : ep,
-              ),
-            })),
-          },
-        });
+        const sameSeries =
+          !target.seriesId || target.seriesId === selectedSeriesDetail.series.seriesId;
+        if (sameSeries) {
+          try {
+            const detail = await api.getSeriesDetail(
+              selectedSeriesDetail.series.profileId,
+              selectedSeriesDetail.series.seriesId,
+            );
+            set({ selectedSeriesDetail: detail });
+          } catch {
+            set({
+              selectedSeriesDetail: {
+                ...selectedSeriesDetail,
+                series: {
+                  ...selectedSeriesDetail.series,
+                  progressSec: null,
+                  durationSec: null,
+                  continueLabel: null,
+                },
+                seasons: selectedSeriesDetail.seasons.map((s) => ({
+                  ...s,
+                  episodes: s.episodes.map((ep) =>
+                    ep.id === target.itemId || ep.streamUrl === target.streamUrl
+                      ? { ...ep, progressSec: null, totalDurationSec: null }
+                      : ep,
+                  ),
+                })),
+              },
+            });
+          }
+        }
       }
     }
     get().showToast('İzleme konumu sıfırlandı.', 'info');
@@ -1228,6 +1254,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const { settings, profiles } = get();
     const profile = profiles.find((p) => p.id === vod.profileId);
     const startAt = resumeSec ?? (vod.progressSec && vod.progressSec > 10 ? vod.progressSec : 0);
+    if (resumeSec === 0) {
+      await clearSavedWatchProgress(get, 'vod', vod.streamId, vod.streamUrl);
+    }
 
     const media: ActiveMedia = {
       mode: 'vod',
@@ -1238,6 +1267,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       profileId: vod.profileId,
       vod,
       resumeSec: startAt,
+      progressItemId: vod.streamId,
       userAgent: profile?.userAgent || settings.defaultUserAgent,
     };
 
@@ -1262,6 +1292,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const profile = profiles.find((p) => p.id === series.profileId);
     const startAt =
       resumeSec ?? (episode.progressSec && episode.progressSec > 10 ? episode.progressSec : 0);
+    if (resumeSec === 0) {
+      await clearSavedWatchProgress(get, 'episode', episode.id, episode.streamUrl);
+      episode = { ...episode, progressSec: null, totalDurationSec: null };
+    }
 
     const media: ActiveMedia = {
       mode: 'episode',
@@ -1276,6 +1310,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
       episode,
       nextEpisode,
       resumeSec: startAt,
+      progressItemId: episode.id,
+      progressSeriesId: series.seriesId,
       userAgent: profile?.userAgent || settings.defaultUserAgent,
     };
 
@@ -1300,10 +1336,30 @@ export const useAppStore = create<AppStore>((set, get) => ({
       }
     }
     if (wp.itemType === 'vod') {
-      const v = vodItems.find((item) => item.streamId === wp.itemId);
+      const v = vodItems.find((item) => item.streamId === wp.itemId || item.streamUrl === wp.streamUrl);
       if (v) {
         await get().playVod(v, wp.positionSec);
         return;
+      }
+    }
+    if (wp.itemType === 'episode' && wp.seriesId) {
+      try {
+        const detail = await api.getSeriesDetail(wp.profileId, wp.seriesId);
+        const episodes = detail.seasons.flatMap((season) => season.episodes);
+        const episode =
+          episodes.find((item) => item.id === wp.itemId) ??
+          episodes.find((item) => item.streamUrl === wp.streamUrl);
+        if (episode) {
+          const season = detail.seasons.find((item) =>
+            item.episodes.some((ep) => ep.id === episode.id),
+          );
+          const nextEpisode =
+            season?.episodes[season.episodes.findIndex((ep) => ep.id === episode.id) + 1] ?? null;
+          await get().playEpisode(detail.series, episode, nextEpisode, wp.positionSec);
+          return;
+        }
+      } catch {
+        // Fall through and resume from the stored stream.
       }
     }
     const profile = profiles.find((p) => p.id === wp.profileId);
@@ -1315,6 +1371,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
       poster: wp.poster,
       profileId: wp.profileId,
       resumeSec: wp.positionSec,
+      progressItemId: wp.itemId,
+      progressSeriesId: wp.seriesId ?? null,
       userAgent: profile?.userAgent || settings.defaultUserAgent,
     };
     set({ activeMedia: media, isPlayerOpen: true });
@@ -1335,16 +1393,17 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (player.timePos < 5) return;
 
     const itemId =
-      activeMedia.mode === 'vod'
+      activeMedia.progressItemId ??
+      (activeMedia.mode === 'vod'
         ? activeMedia.vod?.streamId ?? activeMedia.streamUrl
-        : activeMedia.episode?.id ?? activeMedia.streamUrl;
+        : activeMedia.episode?.id ?? activeMedia.streamUrl);
 
     try {
       await api.saveWatchProgress({
         profileId: activeMedia.profileId,
         itemType: activeMedia.mode === 'vod' ? 'vod' : 'episode',
         itemId,
-        seriesId: activeMedia.series?.seriesId ?? null,
+        seriesId: activeMedia.series?.seriesId ?? activeMedia.progressSeriesId ?? null,
         title: activeMedia.title,
         subtitle: activeMedia.subtitle ?? null,
         poster: activeMedia.poster ?? null,
@@ -1373,7 +1432,20 @@ export const useAppStore = create<AppStore>((set, get) => ({
       showEpgDrawerInPlayer: false,
       isMiniPlayer: false,
     });
-    await Promise.all([get().loadContinueWatching(), get().loadVodItems(false)]);
+    await Promise.all([
+      get().loadContinueWatching(),
+      get().loadVodItems(false),
+      get().loadSeriesItems(false),
+    ]);
+    const detail = get().selectedSeriesDetail;
+    if (detail) {
+      try {
+        const next = await api.getSeriesDetail(detail.series.profileId, detail.series.seriesId);
+        set({ selectedSeriesDetail: next });
+      } catch {
+        // Keep the current detail if the refresh fails.
+      }
+    }
   },
 
   setShowEpgDrawerInPlayer: (open) => set({ showEpgDrawerInPlayer: open }),
@@ -1522,6 +1594,49 @@ export const useAppStore = create<AppStore>((set, get) => ({
     await playerEngine.setMuted(muted);
   },
 }));
+
+async function clearSavedWatchProgress(
+  get: () => AppStore,
+  itemType: 'vod' | 'episode',
+  itemId: string,
+  streamUrl: string,
+) {
+  const matches = (row: { itemType: string; itemId: string; streamUrl: string }) =>
+    row.itemType === itemType && (row.itemId === itemId || row.streamUrl === streamUrl);
+
+  let target = get().continueWatching.find(matches);
+  if (!target) {
+    await get().loadContinueWatching();
+    target = get().continueWatching.find(matches);
+  }
+  if (target) {
+    await api.removeWatchProgress(target.id);
+    await get().loadContinueWatching();
+  }
+
+  const detail = get().selectedSeriesDetail;
+  if (itemType === 'episode' && detail) {
+    useAppStore.setState({
+      selectedSeriesDetail: {
+        ...detail,
+        series: {
+          ...detail.series,
+          progressSec: null,
+          durationSec: null,
+          continueLabel: null,
+        },
+        seasons: detail.seasons.map((season) => ({
+          ...season,
+          episodes: season.episodes.map((episode) =>
+            episode.id === itemId || episode.streamUrl === streamUrl
+              ? { ...episode, progressSec: null, totalDurationSec: null }
+              : episode,
+          ),
+        })),
+      },
+    });
+  }
+}
 
 function startProgressAutoSaver(get: () => AppStore) {
   if (progressTimer) clearInterval(progressTimer);

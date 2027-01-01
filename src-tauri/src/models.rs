@@ -155,6 +155,12 @@ pub struct SeriesItem {
     pub genre: Option<String>,
     pub last_modified: Option<String>,
     pub is_favorite: bool,
+    #[serde(default)]
+    pub progress_sec: Option<f64>,
+    #[serde(default)]
+    pub duration_sec: Option<f64>,
+    #[serde(default)]
+    pub continue_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

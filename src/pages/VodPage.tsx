@@ -258,9 +258,9 @@ export const VodPage: React.FC = () => {
                     </div>
                     <div className="p-2.5">
                       <p className="truncate text-xs font-semibold text-slate-100">{vod.name}</p>
-                      <p className="mt-0.5 truncate text-[11px] text-slate-500">
-                        {[vod.year, vod.containerExt?.toUpperCase()].filter(Boolean).join(' • ')}
-                      </p>
+                      {vod.year && (
+                        <p className="mt-0.5 truncate text-[11px] text-slate-500">{vod.year}</p>
+                      )}
                     </div>
                   </div>
                 );
@@ -390,7 +390,7 @@ export const VodPage: React.FC = () => {
                       className="flex items-center gap-1.5 rounded-xl bg-slate-800 px-4 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
                     >
                       <RotateCcw className="h-4 w-4" />
-                      Baştan
+                      Baştan Başla
                     </button>
                     <button
                       onClick={() => {

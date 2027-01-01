@@ -1,10 +1,14 @@
 import React, { useState } from 'react';
-import { ArrowLeft, CheckCircle2, Clapperboard, Play, Search, Star } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Clapperboard, Play, RotateCcw, Search, Star } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { formatDuration } from '@/utils/format';
 import { TrailerModal } from '@/components/common/TrailerModal';
 import { AiMediaInsightCard } from '@/components/ai/AiMediaInsightCard';
 import type { SortOrder } from '@/types/iptv';
+
+function seasonEpisodeCode(seasonNum: number, episodeNum: number) {
+  return `S${String(seasonNum).padStart(2, '0')}E${String(episodeNum).padStart(2, '0')}`;
+}
 
 export const SeriesPage: React.FC = () => {
   const {
@@ -39,6 +43,39 @@ export const SeriesPage: React.FC = () => {
     const seasons = detail?.seasons ?? [];
     const currentSeason =
       seasons.find((s) => s.seasonNumber === activeSeasonNum) ?? seasons[0] ?? null;
+    const orderedEpisodes = seasons
+      .slice()
+      .sort((a, b) => a.seasonNumber - b.seasonNumber)
+      .flatMap((season) => {
+        const episodes = season.episodes
+          .slice()
+          .sort((a, b) => a.episodeNum - b.episodeNum);
+        return episodes.map((episode, index) => ({
+          episode,
+          nextEpisode: episodes[index + 1] ?? null,
+        }));
+      });
+    const continueTarget = (() => {
+      if (!detail) return null;
+      const candidates = orderedEpisodes.filter(
+        (item) => item.episode.progressSec && item.episode.progressSec > 10,
+      );
+      if (candidates.length === 0) return null;
+      const label = detail.series.continueLabel ?? '';
+      return (
+        candidates.find(
+          (item) =>
+            item.episode.title === label ||
+            (label.length > 0 && label.includes(item.episode.title)),
+        ) ?? candidates[0]
+      );
+    })();
+    const firstEpisode = orderedEpisodes[0] ?? null;
+    const nextUnwatched =
+      orderedEpisodes.find((item) => !item.episode.isWatched) ?? firstEpisode;
+    const seriesStarted =
+      Boolean(continueTarget) || orderedEpisodes.some((item) => item.episode.isWatched);
+    const startTarget = continueTarget ?? nextUnwatched;
 
     return (
       <div className="flex h-full flex-col overflow-hidden bg-[#080c15]">
@@ -75,11 +112,43 @@ export const SeriesPage: React.FC = () => {
                 />
               )}
               {detail.series.poster && (
-                <img
-                  src={detail.series.poster}
-                  alt={detail.series.name}
-                  className="relative z-10 h-56 w-40 shrink-0 rounded-xl object-cover shadow-lg"
-                />
+                <div className="relative z-10 h-56 w-40 shrink-0 overflow-hidden rounded-xl shadow-lg">
+                  <img
+                    src={detail.series.poster}
+                    alt={detail.series.name}
+                    className="h-full w-full object-cover"
+                  />
+                  {continueTarget && (
+                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent p-2">
+                      <div className="text-[10px] font-semibold text-sky-300">
+                        Devam Et · {seasonEpisodeCode(continueTarget.episode.seasonNum, continueTarget.episode.episodeNum)}
+                      </div>
+                      <div className="text-[10px] text-slate-200">
+                        {continueTarget.episode.seasonNum}. Sezon {continueTarget.episode.episodeNum}. Bölüm · {formatDuration(continueTarget.episode.progressSec!)}
+                      </div>
+                      <div className="mt-1 h-1 overflow-hidden rounded-full bg-white/20">
+                        <div
+                          className="h-full bg-sky-400"
+                          style={{
+                            width: `${
+                              continueTarget.episode.totalDurationSec &&
+                              continueTarget.episode.totalDurationSec > 0
+                                ? Math.min(
+                                    100,
+                                    Math.round(
+                                      (continueTarget.episode.progressSec! /
+                                        continueTarget.episode.totalDurationSec) *
+                                        100,
+                                    ),
+                                  )
+                                : 25
+                            }%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
               )}
               <div className="relative z-10 flex-1">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
@@ -103,15 +172,53 @@ export const SeriesPage: React.FC = () => {
                     {detail.series.cast}
                   </p>
                 )}
-                {detail.youtubeTrailer && (
-                  <button
-                    onClick={() => setTrailerOpen(true)}
-                    className="mt-4 inline-flex items-center gap-2 rounded-xl bg-rose-600/20 px-4 py-2 text-xs font-bold text-rose-300 ring-1 ring-rose-500/40 transition hover:bg-rose-600 hover:text-white"
-                  >
-                    <Clapperboard className="h-4 w-4" />
-                    Fragmanı İzle
-                  </button>
-                )}
+                <div className="mt-4 flex flex-wrap items-center gap-2">
+                  {startTarget && (
+                    <button
+                      onClick={() =>
+                        void playEpisode(
+                          detail.series,
+                          startTarget.episode,
+                          startTarget.nextEpisode,
+                          continueTarget ? continueTarget.episode.progressSec ?? undefined : 0,
+                        )
+                      }
+                      className="inline-flex items-center gap-2 rounded-xl bg-purple-500 px-4 py-2 text-xs font-bold text-white shadow-lg shadow-purple-500/25 transition hover:bg-purple-400"
+                    >
+                      <Play className="h-4 w-4 fill-current" />
+                      {continueTarget
+                        ? `Devam Et · ${continueTarget.episode.seasonNum}. Sezon ${continueTarget.episode.episodeNum}. Bölüm (${formatDuration(continueTarget.episode.progressSec!)})`
+                        : seriesStarted
+                          ? `Devam Et · ${startTarget.episode.seasonNum}. Sezon ${startTarget.episode.episodeNum}. Bölüm`
+                          : `Başlat · ${startTarget.episode.seasonNum}. Sezon ${startTarget.episode.episodeNum}. Bölüm`}
+                    </button>
+                  )}
+                  {continueTarget && (
+                    <button
+                      onClick={() =>
+                        void playEpisode(
+                          detail.series,
+                          continueTarget.episode,
+                          continueTarget.nextEpisode,
+                          0,
+                        )
+                      }
+                      className="inline-flex items-center gap-2 rounded-xl bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-200 ring-1 ring-slate-700 transition hover:bg-slate-700"
+                    >
+                      <RotateCcw className="h-4 w-4" />
+                      Baştan Başla
+                    </button>
+                  )}
+                  {detail.youtubeTrailer && (
+                    <button
+                      onClick={() => setTrailerOpen(true)}
+                      className="inline-flex items-center gap-2 rounded-xl bg-rose-600/20 px-4 py-2 text-xs font-bold text-rose-300 ring-1 ring-rose-500/40 transition hover:bg-rose-600 hover:text-white"
+                    >
+                      <Clapperboard className="h-4 w-4" />
+                      Fragmanı İzle
+                    </button>
+                  )}
+                </div>
 
                 <AiMediaInsightCard
                   title={detail.series.name}
@@ -346,7 +453,13 @@ export const SeriesPage: React.FC = () => {
           ) : (
             <>
               <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-                {seriesItems.map((sr) => (
+                {seriesItems.map((sr) => {
+                const hasProgress = Boolean(sr.progressSec && sr.progressSec > 10);
+                const pct =
+                  hasProgress && sr.durationSec && sr.durationSec > 0
+                    ? Math.min(100, Math.round((sr.progressSec! / sr.durationSec) * 100))
+                    : 0;
+                return (
                 <div
                   key={sr.id}
                   onClick={() => void openSeriesDetail(sr)}
@@ -381,15 +494,33 @@ export const SeriesPage: React.FC = () => {
                     >
                       <Star className={`h-3.5 w-3.5 ${sr.isFavorite ? 'fill-current' : ''}`} />
                     </button>
+                    {hasProgress && (
+                      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent p-2">
+                        <div className="mb-1 text-[10px] font-semibold text-sky-300">
+                          Devam Et · {formatDuration(sr.progressSec!)}
+                        </div>
+                        {sr.continueLabel && (
+                          <div className="mb-1 truncate text-[10px] text-slate-300">
+                            {sr.continueLabel}
+                          </div>
+                        )}
+                        <div className="h-1 w-full overflow-hidden rounded-full bg-white/20">
+                          <div className="h-full bg-sky-400" style={{ width: `${pct || 25}%` }} />
+                        </div>
+                      </div>
+                    )}
                   </div>
                   <div className="p-2.5">
                     <p className="truncate text-xs font-semibold text-slate-100">{sr.name}</p>
                     <p className="mt-0.5 truncate text-[11px] text-slate-500">
-                      {sr.year || sr.genre || 'Dizi'}
+                      {hasProgress
+                        ? `${sr.continueLabel ? `${sr.continueLabel} · ` : ''}Kaldığı yer: ${formatDuration(sr.progressSec!)}`
+                        : sr.year || sr.genre || 'Dizi'}
                     </p>
                   </div>
                 </div>
-              ))}
+                );
+              })}
               </div>
               {seriesHasMore && (
                 <div className="mt-6 flex justify-center">

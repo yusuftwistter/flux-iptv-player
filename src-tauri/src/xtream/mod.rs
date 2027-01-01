@@ -519,6 +519,9 @@ impl XtreamClient {
                 genre: json_str(item, "genre"),
                 last_modified: json_str(item, "last_modified"),
                 is_favorite: false,
+                progress_sec: None,
+                duration_sec: None,
+                continue_label: None,
             });
         }
         Ok(out)

@@ -21,6 +21,7 @@ type FnMpvCommand = unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c
 type FnMpvFree = unsafe extern "C" fn(*mut c_void);
 type FnMpvWaitEvent = unsafe extern "C" fn(*mut c_void, c_double) -> *const MpvEventRaw;
 type FnMpvRequestLogMessages = unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int;
+type FnMpvErrorString = unsafe extern "C" fn(c_int) -> *const c_char;
 
 #[repr(C)]
 struct MpvEventRaw {
@@ -82,6 +83,7 @@ struct MpvRawApi {
     free: FnMpvFree,
     wait_event: FnMpvWaitEvent,
     request_log_messages: FnMpvRequestLogMessages,
+    error_string: FnMpvErrorString,
 }
 
 impl MpvRawApi {
@@ -136,6 +138,9 @@ impl MpvRawApi {
             let request_log_messages: Symbol<FnMpvRequestLogMessages> = lib
                 .get(b"mpv_request_log_messages\0")
                 .map_err(|_| "mpv_request_log_messages bulunamadı".to_string())?;
+            let error_string: Symbol<FnMpvErrorString> = lib
+                .get(b"mpv_error_string\0")
+                .map_err(|_| "mpv_error_string bulunamadı".to_string())?;
 
             Ok(Self {
                 create: *create,
@@ -148,6 +153,7 @@ impl MpvRawApi {
                 free: *free,
                 wait_event: *wait_event,
                 request_log_messages: *request_log_messages,
+                error_string: *error_string,
                 _lib: lib,
             })
         }
@@ -269,6 +275,26 @@ impl Drop for MpvHandle {
 pub struct MpvController {
     inner: Mutex<Option<MpvHandle>>,
     recording_path: Mutex<Option<String>>,
+}
+
+fn ensure_mpv_numeric_locale() {
+    // glibc LC_NUMERIC is 1; the MSVC CRT uses 4. Only the numeric locale changes.
+    #[cfg(unix)]
+    const LC_NUMERIC: c_int = 1;
+    #[cfg(windows)]
+    const LC_NUMERIC: c_int = 4;
+    #[cfg(not(any(unix, windows)))]
+    const LC_NUMERIC: c_int = 1;
+
+    unsafe extern "C" {
+        fn setlocale(category: c_int, locale: *const c_char) -> *const c_char;
+    }
+
+    if let Ok(locale) = CString::new("C") {
+        unsafe {
+            setlocale(LC_NUMERIC, locale.as_ptr());
+        }
+    }
 }
 
 impl MpvController {
@@ -402,6 +428,8 @@ impl MpvController {
         }
 
         let api = Arc::new(MpvRawApi::load(&Self::candidate_library_paths())?);
+        // libmpv refuses mpv_create() unless LC_NUMERIC is C. Desktop locales such as tr_TR use a comma.
+        ensure_mpv_numeric_locale();
 
         // Try GPU output first (d3d11 on Windows), fall back cleanly to default GPU/SW
         #[cfg(target_os = "windows")]
@@ -424,6 +452,7 @@ impl MpvController {
         for (vo, gpu_api, dec) in vo_attempts {
             let ctx = unsafe { (api.create)() };
             if ctx.is_null() {
+                eprintln!("[FluxIPTV] mpv_create başarısız vo={vo} hwdec={dec}");
                 continue;
             }
             let last_error = Arc::new(Mutex::new(None));
@@ -489,6 +518,17 @@ impl MpvController {
             }
 
             let rc = unsafe { (api.initialize)(handle.ctx) };
+            if rc < 0 {
+                let reason = unsafe {
+                    let ptr = (api.error_string)(rc);
+                    if ptr.is_null() {
+                        format!("kod {rc}")
+                    } else {
+                        CStr::from_ptr(ptr).to_string_lossy().into_owned()
+                    }
+                };
+                eprintln!("[FluxIPTV] mpv_initialize başarısız vo={vo} hwdec={dec}: {reason}");
+            }
             if rc >= 0 {
                 let c_warn = CString::new("error").unwrap();
                 unsafe { (api.request_log_messages)(handle.ctx, c_warn.as_ptr()) };
@@ -563,10 +603,10 @@ impl MpvController {
         // Set resume start position via property (compatible with all libmpv versions including 0.38+
         // where loadfile's 4th positional argument became `index` instead of `options`).
         if let Some(sec) = start_sec {
-            if sec > 2.0 {
-                let _ = handle.set_property("start", &format!("+{}", sec as i64));
+            if sec > 0.5 {
+                let _ = handle.set_property("start", &format!("+{}", sec));
             } else {
-                let _ = handle.set_property("start", "none");
+                let _ = handle.set_property("start", "0");
             }
         } else {
             let _ = handle.set_property("start", "none");

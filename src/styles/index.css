@@ -234,3 +234,16 @@ input[type='range'].dvr-slider.volume-slider::-webkit-slider-runnable-track {
 input[type='range'].dvr-slider.volume-slider::-webkit-slider-thumb {
   margin-top: -5px;
 }
+
+@keyframes flux-load-slide {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+
+.loading-bar-indeterminate {
+  animation: flux-load-slide 1.1s ease-in-out infinite;
+}

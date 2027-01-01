@@ -94,6 +94,7 @@ export const VideoPlayerOverlay: React.FC = () => {
   const [scrubValue, setScrubValue] = useState(0);
   const [timelineHoverRatio, setTimelineHoverRatio] = useState<number | null>(null);
   const [nowTs, setNowTs] = useState(() => Math.floor(Date.now() / 1000));
+  const [bufferingSince, setBufferingSince] = useState<number | null>(null);
 
   // Number-key direct channel jump OSD (e.g. typing "12")
   const [channelDigits, setChannelDigits] = useState('');
@@ -118,6 +119,14 @@ export const VideoPlayerOverlay: React.FC = () => {
     const t = setInterval(() => setNowTs(Math.floor(Date.now() / 1000)), 1000);
     return () => clearInterval(t);
   }, [isPlayerOpen]);
+
+  useEffect(() => {
+    if (isPlayerOpen && player.buffering && !player.error) {
+      setBufferingSince((prev) => prev ?? Date.now());
+      return;
+    }
+    setBufferingSince(null);
+  }, [isPlayerOpen, player.buffering, player.error, activeMedia?.streamUrl]);
 
   // Preview mute stays in the preview. Opening the player starts with its own sound.
   useEffect(() => {
@@ -218,6 +227,14 @@ export const VideoPlayerOverlay: React.FC = () => {
   const isLiveMode = activeMedia?.mode === 'live';
   const isTimeshiftReplay = activeMedia?.mode === 'catchup';
   const isVodOrEpisode = activeMedia?.mode === 'vod' || activeMedia?.mode === 'episode';
+  const bufferingTitle =
+    activeMedia?.mode === 'vod'
+      ? 'Film yükleniyor'
+      : activeMedia?.mode === 'episode'
+        ? 'Bölüm yükleniyor'
+        : activeMedia?.mode === 'catchup'
+          ? 'Kayıt yükleniyor'
+          : 'Yayın yükleniyor';
 
   const currentLiveProgram = useMemo(() => {
     if (!activeMedia?.channel) return null;
@@ -646,6 +663,19 @@ export const VideoPlayerOverlay: React.FC = () => {
   const hasVideoFrame = player.stats.width > 0 && !player.error;
   const maxDays = Math.min(7, Math.max(1, activeMedia.channel?.catchupDays || 3));
   const recElapsed = isRecording && recordingStartedAt ? Math.max(0, nowTs - recordingStartedAt) : 0;
+  const bufferedSec = Math.max(0, player.stats.cacheDurationSec);
+  const bufferingElapsedSec = bufferingSince
+    ? Math.max(0, Math.floor((Date.now() - bufferingSince) / 1000))
+    : 0;
+  const playbackAlreadyStarted = player.stats.width > 0 && player.timePos > 1;
+  const bufferingDetail = playbackAlreadyStarted
+    ? 'Oynatma durdu, yeni veri bekleniyor'
+    : player.stats.width > 0
+      ? 'Görüntü geldi, oynatma başlıyor'
+      : bufferedSec >= 0.4 || player.stats.videoBitrateKbps > 0
+        ? 'Veri geliyor'
+        : 'Sunucuya bağlanılıyor';
+  const bufferReadyPct = Math.max(8, Math.min(100, Math.round((bufferedSec / 4) * 100)));
 
   return (
     <div
@@ -739,9 +769,38 @@ export const VideoPlayerOverlay: React.FC = () => {
               </div>
             </div>
           ) : (
-            <div className="flex items-center gap-3 rounded-full bg-slate-950/80 px-5 py-2.5 text-sm font-medium text-sky-300 ring-1 ring-sky-400/30 backdrop-blur-md">
-              <span className="h-4 w-4 animate-spin rounded-full border-2 border-sky-400 border-t-transparent" />
-              Yayın yükleniyor...
+            <div
+              className={`flex flex-col gap-3 rounded-2xl bg-slate-950/90 text-left shadow-2xl ring-1 ring-sky-400/30 backdrop-blur-md ${
+                isMiniPlayer ? 'w-56 px-3 py-3' : 'w-72 px-4 py-4'
+              }`}
+            >
+              <div className="flex items-center gap-3">
+                <span className="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-sky-400 border-t-transparent" />
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-sky-200">
+                    {playbackAlreadyStarted ? 'Ara bellek doluyor' : bufferingTitle}
+                  </p>
+                  <p className="text-xs text-slate-300">{bufferingDetail}</p>
+                </div>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-slate-800">
+                {bufferedSec >= 0.4 ? (
+                  <div
+                    className="h-full rounded-full bg-sky-400 transition-[width] duration-300"
+                    style={{ width: `${bufferReadyPct}%` }}
+                  />
+                ) : (
+                  <div className="loading-bar-indeterminate h-full w-1/3 rounded-full bg-sky-400" />
+                )}
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <span>
+                  {bufferedSec >= 0.4
+                    ? `${bufferedSec < 10 ? bufferedSec.toFixed(1) : Math.round(bufferedSec)} sn yüklendi`
+                    : 'Henüz veri yok'}
+                </span>
+                <span>{bufferingElapsedSec} sn</span>
+              </div>
             </div>
           )}
         </div>

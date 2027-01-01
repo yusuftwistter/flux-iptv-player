@@ -1367,10 +1367,24 @@ impl Database {
                     genre: r.get(11)?,
                     last_modified: r.get(12)?,
                     is_favorite: r.get::<_, i64>(13)? != 0,
+                    progress_sec: None,
+                    duration_sec: None,
+                    continue_label: None,
                 })
             })
             .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+        let mut items = rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        drop(stmt);
+        self.collapse_duplicate_progress(&conn)?;
+        let progress = self.series_progress_map(&conn, profile_id)?;
+        for item in &mut items {
+            if let Some((position, duration, label)) = progress.get(&item.series_id) {
+                item.progress_sec = Some(*position);
+                item.duration_sec = Some(*duration);
+                item.continue_label = label.clone();
+            }
+        }
+        Ok(items)
     }
 
     pub fn get_vod_item(&self, profile_id: &str, stream_id: &str) -> Result<VodItem, String> {
@@ -1418,7 +1432,7 @@ impl Database {
 
     pub fn get_series_item(&self, profile_id: &str, series_id: &str) -> Result<SeriesItem, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.query_row(
+        let mut item = conn.query_row(
             "SELECT id, profile_id, series_id, name, category_id, poster, rating,
                     year, plot, cast_members, director, genre, last_modified, is_favorite
              FROM series_items WHERE profile_id = ?1 AND series_id = ?2",
@@ -1439,17 +1453,278 @@ impl Database {
                     genre: r.get(11)?,
                     last_modified: r.get(12)?,
                     is_favorite: r.get::<_, i64>(13)? != 0,
+                    progress_sec: None,
+                    duration_sec: None,
+                    continue_label: None,
                 })
             },
         )
-        .map_err(|_| "Dizi bilgisi bulunamadı.".to_string())
+        .map_err(|_| "Dizi bilgisi bulunamadı.".to_string())?;
+        self.collapse_duplicate_progress(&conn)?;
+        if let Some((position, duration, label)) = self
+            .series_progress_map(&conn, profile_id)?
+            .get(series_id)
+        {
+            item.progress_sec = Some(*position);
+            item.duration_sec = Some(*duration);
+            item.continue_label = label.clone();
+        }
+        Ok(item)
     }
 
     // ─── Watch Progress (Continue Watching & Recent Channels) ────────────────
 
+    fn looks_like_url(value: &str) -> bool {
+        value.starts_with("http://") || value.starts_with("https://")
+    }
+
+    fn episode_id_from_stream_url(stream_url: &str) -> Option<String> {
+        let path = stream_url.split('?').next().unwrap_or(stream_url);
+        let file = path.rsplit('/').next().unwrap_or("");
+        let stem = file.rsplit_once('.').map(|(name, _)| name).unwrap_or(file);
+        if !stem.is_empty() && stem.chars().all(|ch| ch.is_ascii_digit()) {
+            Some(stem.to_string())
+        } else {
+            None
+        }
+    }
+
+    fn canonical_progress_key(
+        &self,
+        conn: &rusqlite::Connection,
+        input: &SaveWatchProgressInput,
+    ) -> Result<(String, Option<String>), String> {
+        let mut item_id = input.item_id.clone();
+        let mut series_id = input.series_id.clone();
+        if input.item_type == "episode" || input.item_type == "vod" {
+            let existing: Option<(String, Option<String>)> = conn
+                .query_row(
+                    "SELECT item_id, series_id FROM watch_progress
+                     WHERE profile_id = ?1 AND item_type = ?2 AND stream_url = ?3
+                     ORDER BY CASE WHEN item_id LIKE 'http%' THEN 1 ELSE 0 END, updated_at DESC
+                     LIMIT 1",
+                    params![input.profile_id, input.item_type, input.stream_url],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some((existing_id, existing_series)) = existing {
+                if Self::looks_like_url(&item_id) && !Self::looks_like_url(&existing_id) {
+                    item_id = existing_id;
+                }
+                if series_id.is_none() {
+                    series_id = existing_series;
+                }
+            }
+            if input.item_type == "episode" && Self::looks_like_url(&item_id) {
+                if let Some(recovered) = Self::episode_id_from_stream_url(&input.stream_url) {
+                    item_id = recovered;
+                }
+            }
+            if input.item_type == "episode" && series_id.is_none() {
+                if let Some(poster) = input.poster.as_deref().filter(|value| !value.is_empty()) {
+                    series_id = conn
+                        .query_row(
+                            "SELECT series_id FROM series_items
+                             WHERE profile_id = ?1 AND poster = ?2 LIMIT 1",
+                            params![input.profile_id, poster],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        Ok((item_id, series_id))
+    }
+
+    fn collapse_duplicate_progress(&self, conn: &rusqlite::Connection) -> Result<(), String> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, profile_id, item_type, item_id, series_id, stream_url, position_sec,
+                        duration_sec, updated_at, title, subtitle, poster
+                 FROM watch_progress
+                 WHERE item_type IN ('vod', 'episode') AND stream_url <> ''
+                 ORDER BY updated_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, f64>(6)?,
+                    r.get::<_, f64>(7)?,
+                    r.get::<_, i64>(8)?,
+                    r.get::<_, String>(9)?,
+                    r.get::<_, Option<String>>(10)?,
+                    r.get::<_, Option<String>>(11)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut groups: HashMap<String, Vec<(String, String, String, Option<String>, f64, f64, i64, String, Option<String>, Option<String>)>> =
+            HashMap::new();
+        for row in rows.flatten() {
+            let key = format!("{}|{}|{}", row.1, row.2, row.5);
+            groups.entry(key).or_default().push((
+                row.0, row.3, row.2, row.4, row.6, row.7, row.8, row.9, row.10, row.11,
+            ));
+        }
+        drop(stmt);
+
+        for group in groups.values() {
+            let newest = &group[0];
+            let keeper = group
+                .iter()
+                .find(|row| !Self::looks_like_url(&row.1))
+                .unwrap_or(newest);
+            let series_id = group.iter().find_map(|row| row.3.clone());
+            for row in group {
+                if row.0 != keeper.0 {
+                    conn.execute("DELETE FROM watch_progress WHERE id = ?1", params![row.0])
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            let (profile_id, item_type, stream_url): (String, String, String) = conn
+                .query_row(
+                    "SELECT profile_id, item_type, stream_url FROM watch_progress WHERE id = ?1",
+                    params![keeper.0],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .map_err(|e| e.to_string())?;
+            let item_id = if Self::looks_like_url(&keeper.1) {
+                Self::episode_id_from_stream_url(&stream_url).unwrap_or_else(|| keeper.1.clone())
+            } else {
+                keeper.1.clone()
+            };
+            let existing_id: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM watch_progress
+                     WHERE profile_id = ?1 AND item_type = ?2 AND item_id = ?3 AND id <> ?4
+                     LIMIT 1",
+                    params![profile_id, item_type, item_id, keeper.0],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let mut keeper_id = keeper.0.clone();
+            if let Some(other_id) = existing_id {
+                conn.execute("DELETE FROM watch_progress WHERE id = ?1", params![keeper.0])
+                    .map_err(|e| e.to_string())?;
+                keeper_id = other_id;
+            }
+            conn.execute(
+                "UPDATE watch_progress
+                 SET item_id = ?2,
+                     series_id = COALESCE(?3, series_id),
+                     position_sec = ?4,
+                     duration_sec = ?5,
+                     updated_at = ?6,
+                     title = ?7,
+                     subtitle = ?8,
+                     poster = COALESCE(?9, poster)
+                 WHERE id = ?1",
+                params![
+                    keeper_id,
+                    item_id,
+                    series_id,
+                    newest.4,
+                    newest.5,
+                    newest.6,
+                    newest.7,
+                    newest.8,
+                    newest.9
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        let mut pending = conn
+            .prepare(
+                "SELECT id, profile_id, title, poster
+                 FROM watch_progress
+                 WHERE item_type = 'episode' AND (series_id IS NULL OR series_id = '')",
+            )
+            .map_err(|e| e.to_string())?;
+        let pending_rows = pending
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let pending_rows = pending_rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        drop(pending);
+        for (id, profile_id, title, poster) in pending_rows {
+            let matched: Option<String> = conn
+                .query_row(
+                    "SELECT series_id FROM series_items
+                     WHERE profile_id = ?1
+                       AND (
+                         (?2 IS NOT NULL AND ?2 <> '' AND poster = ?2)
+                         OR name = ?3
+                         OR ?3 LIKE name || ' — %'
+                       )
+                     ORDER BY CASE WHEN poster = ?2 THEN 0 ELSE 1 END
+                     LIMIT 1",
+                    params![profile_id, poster, title],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some(series_id) = matched {
+                conn.execute(
+                    "UPDATE watch_progress SET series_id = ?2 WHERE id = ?1",
+                    params![id, series_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn series_progress_map(
+        &self,
+        conn: &rusqlite::Connection,
+        profile_id: &str,
+    ) -> Result<HashMap<String, (f64, f64, Option<String>)>, String> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT series_id, position_sec, duration_sec, subtitle
+                 FROM watch_progress
+                 WHERE profile_id = ?1 AND item_type = 'episode' AND series_id IS NOT NULL
+                 ORDER BY updated_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![profile_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, f64>(1)?,
+                    r.get::<_, f64>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut map = HashMap::new();
+        for row in rows.flatten() {
+            map.entry(row.0).or_insert((row.1, row.2, row.3));
+        }
+        Ok(map)
+    }
+
     pub fn save_watch_progress(&self, input: SaveWatchProgressInput) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let now = Utc::now().timestamp();
+        let (item_id, series_id) = self.canonical_progress_key(&conn, &input)?;
 
         // Auto-mark as watched (>= 93% completed) and remove from Continue Watching
         if input.item_type != "live"
@@ -1461,12 +1736,13 @@ impl Database {
                 "INSERT INTO watched_items (id, profile_id, item_type, item_id, watched_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(profile_id, item_type, item_id) DO UPDATE SET watched_at = excluded.watched_at",
-                params![wid, input.profile_id, input.item_type, input.item_id, now],
+                params![wid, input.profile_id, input.item_type, item_id, now],
             )
             .map_err(|e| e.to_string())?;
             conn.execute(
-                "DELETE FROM watch_progress WHERE profile_id = ?1 AND item_type = ?2 AND item_id = ?3",
-                params![input.profile_id, input.item_type, input.item_id],
+                "DELETE FROM watch_progress
+                 WHERE profile_id = ?1 AND item_type = ?2 AND (item_id = ?3 OR stream_url = ?4)",
+                params![input.profile_id, input.item_type, item_id, input.stream_url],
             )
             .map_err(|e| e.to_string())?;
             return Ok(());
@@ -1479,6 +1755,7 @@ impl Database {
                 poster, stream_url, position_sec, duration_sec, updated_at
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
             ON CONFLICT(profile_id, item_type, item_id) DO UPDATE SET
+                series_id = COALESCE(excluded.series_id, watch_progress.series_id),
                 title = excluded.title,
                 subtitle = excluded.subtitle,
                 poster = excluded.poster,
@@ -1490,8 +1767,8 @@ impl Database {
                 id,
                 input.profile_id,
                 input.item_type,
-                input.item_id,
-                input.series_id,
+                item_id,
+                series_id,
                 input.title,
                 input.subtitle,
                 input.poster,
@@ -1502,6 +1779,14 @@ impl Database {
             ],
         )
         .map_err(|e| e.to_string())?;
+        if input.item_type == "vod" || input.item_type == "episode" {
+            conn.execute(
+                "DELETE FROM watch_progress
+                 WHERE profile_id = ?1 AND item_type = ?2 AND stream_url = ?3 AND item_id <> ?4",
+                params![input.profile_id, input.item_type, input.stream_url, item_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
 
@@ -1661,7 +1946,7 @@ impl Database {
 
         let mut rows = Vec::with_capacity(selected.len());
         for ch in selected {
-            let programs = by_sid
+            let mut programs = by_sid
                 .get(&ch.stream_id)
                 .cloned()
                 .or_else(|| {
@@ -1670,6 +1955,15 @@ impl Database {
                         .and_then(|e| by_epg.get(&e.to_lowercase()).cloned())
                 })
                 .unwrap_or_default();
+            programs.sort_by(|a, b| {
+                a.start_ts
+                    .cmp(&b.start_ts)
+                    .then(a.end_ts.cmp(&b.end_ts))
+                    .then(a.title.cmp(&b.title))
+            });
+            programs.dedup_by(|a, b| {
+                a.start_ts == b.start_ts && a.end_ts == b.end_ts && a.title == b.title
+            });
             rows.push(EpgGridRow {
                 channel: ch,
                 programs,
@@ -1746,6 +2040,7 @@ impl Database {
         item_type: Option<&str>,
     ) -> Result<Vec<WatchProgress>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        self.collapse_duplicate_progress(&conn)?;
         let (sql, has_type) = if item_type.is_some() {
             (
                 "SELECT id, profile_id, item_type, item_id, series_id, title, subtitle,
@@ -1797,6 +2092,7 @@ impl Database {
         series_id: &str,
     ) -> Result<HashMap<String, (f64, f64)>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        self.collapse_duplicate_progress(&conn)?;
         let mut stmt = conn
             .prepare(
                 "SELECT item_id, position_sec, duration_sec
@@ -1818,6 +2114,25 @@ impl Database {
 
     pub fn remove_watch_progress(&self, id: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let row: Option<(String, String, String)> = conn
+            .query_row(
+                "SELECT profile_id, item_type, stream_url FROM watch_progress WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some((profile_id, item_type, stream_url)) = row {
+            if (item_type == "vod" || item_type == "episode") && !stream_url.is_empty() {
+                conn.execute(
+                    "DELETE FROM watch_progress
+                     WHERE profile_id = ?1 AND item_type = ?2 AND (id = ?3 OR stream_url = ?4)",
+                    params![profile_id, item_type, id, stream_url],
+                )
+                .map_err(|e| e.to_string())?;
+                return Ok(());
+            }
+        }
         conn.execute("DELETE FROM watch_progress WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
         Ok(())
@@ -2221,6 +2536,9 @@ impl Database {
                     genre: r.get(11)?,
                     last_modified: r.get(12)?,
                     is_favorite: r.get::<_, i64>(13)? != 0,
+                    progress_sec: None,
+                    duration_sec: None,
+                    continue_label: None,
                 };
                 let cat_name: Option<String> = r.get(14)?;
                 Ok((item, cat_name))

@@ -122,6 +122,9 @@ export interface SeriesItem {
   genre?: string | null;
   lastModified?: string | null;
   isFavorite: boolean;
+  progressSec?: number | null;
+  durationSec?: number | null;
+  continueLabel?: string | null;
 }
 
 export interface Episode {
@@ -377,6 +380,9 @@ export interface ActiveMedia {
   catchupResolved?: CatchupResolved | null;
   /** Resume position for VOD / Episode */
   resumeSec?: number;
+  /** Stable watch-progress key so a resume does not create a second row. */
+  progressItemId?: string;
+  progressSeriesId?: string | null;
   /** User-Agent header to send with playback */
   userAgent?: string;
 }

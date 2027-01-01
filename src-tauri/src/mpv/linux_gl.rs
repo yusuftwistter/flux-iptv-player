@@ -28,7 +28,7 @@ type FnRenderUpdate = unsafe extern "C" fn(*mut c_void) -> u64;
 type FnRenderReportSwap = unsafe extern "C" fn(*mut c_void);
 type FnRenderSetUpdate =
     unsafe extern "C" fn(*mut c_void, Option<unsafe extern "C" fn(*mut c_void)>, *mut c_void);
-type FnEpoxyGetProc = unsafe extern "C" fn(*const c_char) -> *mut c_void;
+type FnEglGetProc = unsafe extern "C" fn(*const c_char) -> *mut c_void;
 type FnGlGetIntegerv = unsafe extern "C" fn(u32, *mut c_int);
 
 #[repr(C)]
@@ -53,14 +53,14 @@ struct MpvOpenglFbo {
 
 struct RenderApi {
     _mpv: Library,
-    _epoxy: Library,
+    _egl: Library,
     create: FnRenderCreate,
     free: FnRenderFree,
     render: FnRenderRender,
     update: FnRenderUpdate,
     report_swap: FnRenderReportSwap,
     set_update: FnRenderSetUpdate,
-    epoxy_get_proc: FnEpoxyGetProc,
+    egl_get_proc: FnEglGetProc,
 }
 
 struct GlSession {
@@ -297,14 +297,29 @@ unsafe extern "C" fn on_mpv_update(_ctx: *mut c_void) {
 }
 
 unsafe extern "C" fn get_proc_address(_ctx: *mut c_void, name: *const c_char) -> *mut c_void {
-    let Some(api) = RENDER_API.get().and_then(|item| item.as_ref().ok()) else {
+    resolve_gl_proc(name)
+}
+
+fn resolve_gl_proc(name: *const c_char) -> *mut c_void {
+    if name.is_null() {
         return ptr::null_mut();
-    };
-    (api.epoxy_get_proc)(name)
+    }
+    if let Some(api) = RENDER_API.get().and_then(|item| item.as_ref().ok()) {
+        let symbol = unsafe { (api.egl_get_proc)(name) };
+        if !symbol.is_null() {
+            return symbol;
+        }
+    }
+    // Core OpenGL entry points are often absent from eglGetProcAddress.
+    unsafe extern "C" {
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+    unsafe { dlsym(ptr::null_mut(), name) }
 }
 
 fn gl_get_integerv(api: &RenderApi) -> Option<FnGlGetIntegerv> {
-    let symbol = unsafe { (api.epoxy_get_proc)(c"glGetIntegerv".as_ptr()) };
+    let _ = api;
+    let symbol = resolve_gl_proc(c"glGetIntegerv".as_ptr());
     if symbol.is_null() {
         None
     } else {
@@ -322,7 +337,7 @@ fn render_api() -> Result<&'static RenderApi, String> {
 fn load_render_api() -> Result<RenderApi, String> {
     let mpv = open_first(&["libmpv.so.2", "libmpv.so.1", "libmpv.so"])
         .map_err(|err| format!("libmpv render arayüzü yüklenemedi: {err}"))?;
-    let epoxy = open_first(&["libepoxy.so.0", "libepoxy.so"])
+    let egl = open_first(&["libEGL.so.1", "libEGL.so"])
         .map_err(|err| format!("OpenGL yükleyici açılamadı: {err}"))?;
     unsafe {
         Ok(RenderApi {
@@ -344,11 +359,11 @@ fn load_render_api() -> Result<RenderApi, String> {
             set_update: *mpv
                 .get(b"mpv_render_context_set_update_callback\0")
                 .map_err(|_| "mpv_render_context_set_update_callback bulunamadı".to_string())?,
-            epoxy_get_proc: *epoxy
-                .get(b"epoxy_get_proc_address\0")
-                .map_err(|_| "epoxy_get_proc_address bulunamadı".to_string())?,
+            egl_get_proc: *egl
+                .get(b"eglGetProcAddress\0")
+                .map_err(|_| "eglGetProcAddress bulunamadı".to_string())?,
             _mpv: mpv,
-            _epoxy: epoxy,
+            _egl: egl,
         })
     }
 }
