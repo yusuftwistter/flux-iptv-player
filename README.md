@@ -57,22 +57,32 @@
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/home.jpg" alt="Ana Sayfa - Genel Bakış" />
-      <p align="center"><sub><b>Ana Sayfa:</b> Genel bakış, İzlemeye Devam Et ve Son İzlenen Kanallar</sub></p>
+      <img src="docs/screenshots/home.png" alt="Ana Sayfa - AI Aurora ve Günün Seçkisi" />
+      <p align="center"><sub><b>Ana Sayfa &amp; AI Günün Seçkisi:</b> AI Aurora teması, 5'li küratör önerileri, İzlemeye Devam Et ve Timeshift kanalları</sub></p>
     </td>
     <td width="50%">
-      <img src="docs/screenshots/live-tv.png" alt="Canlı TV ve Program Rehberi" />
-      <p align="center"><sub><b>Canlı TV &amp; EPG:</b> Kategori/kanal listesi, canlı önizleme ve program rehberi</sub></p>
+      <img src="docs/screenshots/live-tv.png" alt="Canlı TV, Mini Önizleme ve EPG" />
+      <p align="center"><sub><b>Canlı TV &amp; Sağ Panel Önizleme:</b> 16:9 canlı mini önizleme, Timeshift/Arşiv rozetleri ve tam EPG rehberi</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/multiview.jpg" alt="Çoklu Ekran (Multi-View)" />
-      <p align="center"><sub><b>Çoklu Ekran (Multi-View):</b> Aynı anda 2 veya 4 canlı kanal izleme</sub></p>
+      <img src="docs/screenshots/ai-assistant.png" alt="Ctrl+K AI Akıllı Asistan" />
+      <p align="center"><sub><b>AI Akıllı Asistan (<code>Ctrl+K</code>):</b> Tüm katalog üzerinden doğal Türkçe keşif, öneri ve oynatıcı komutları</sub></p>
     </td>
     <td width="50%">
-      <img src="docs/screenshots/vod-ai.jpg" alt="Film Detay ve AI Analizi" />
-      <p align="center"><sub><b>Film/Dizi Detay &amp; AI Analizi:</b> Dinamik ortam ışığı, fragman ve AI değerlendirmesi</sub></p>
+      <img src="docs/screenshots/vod-ai.png" alt="Film Detay, Ortam Işığı ve AI Analizi" />
+      <p align="center"><sub><b>Film/Dizi AI Analizi:</b> Dinamik ortam ışığı, spoiler'sız izleme profili ve katalogdaki tıklanabilir benzer yapımlar</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/multiview.png" alt="Çoklu Ekran (Multi-View)" />
+      <p align="center"><sub><b>Çoklu Ekran (Multi-View):</b> Aynı anda 2 veya 4 canlı kanalı kalıcı olarak yan yana izleme</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/settings-themes.png" alt="Tema Seçici ve AI Motor Ayarları" />
+      <p align="center"><sub><b>Temalar &amp; AI Motoru:</b> 4 modern tema, Ambient Glow ve Gemini / Ollama / OpenAI / OpenRouter entegrasyonu</sub></p>
     </td>
   </tr>
 </table>
