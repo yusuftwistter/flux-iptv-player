@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+pub mod linux_gl;
+
 use libloading::{Library, Symbol};
 use serde::{Deserialize, Serialize};
 use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
@@ -326,6 +329,70 @@ impl MpvController {
         cache_mb: u32,
         disk_cache: bool,
     ) -> Result<(), String> {
+        self.init_with_output(
+            wid,
+            hwdec,
+            deinterlace,
+            volume,
+            auto_reconnect,
+            cache_mb,
+            disk_cache,
+            false,
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn init_render(
+        &self,
+        hwdec: &str,
+        deinterlace: bool,
+        volume: f64,
+        auto_reconnect: bool,
+        cache_mb: u32,
+        disk_cache: bool,
+    ) -> Result<(), String> {
+        self.init_with_output(
+            None,
+            hwdec,
+            deinterlace,
+            volume,
+            auto_reconnect,
+            cache_mb,
+            disk_cache,
+            true,
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn raw_context(&self) -> Result<*mut c_void, String> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Oynatıcı kilidi alınamadı.".to_string())?;
+        guard
+            .as_ref()
+            .map(|handle| handle.ctx)
+            .ok_or_else(|| "Oynatıcı henüz başlatılmadı.".to_string())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn shutdown(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            *guard = None;
+        }
+    }
+
+    fn init_with_output(
+        &self,
+        wid: Option<i64>,
+        hwdec: &str,
+        deinterlace: bool,
+        volume: f64,
+        auto_reconnect: bool,
+        cache_mb: u32,
+        disk_cache: bool,
+        render_api: bool,
+    ) -> Result<(), String> {
         let mut guard = self
             .inner
             .lock()
@@ -338,14 +405,19 @@ impl MpvController {
 
         // Try GPU output first (d3d11 on Windows), fall back cleanly to default GPU/SW
         #[cfg(target_os = "windows")]
-        let vo_attempts: &[(&str, Option<&str>, &str)] = &[
+        let vo_attempts: Vec<(&str, Option<&str>, &str)> = vec![
             ("gpu", Some("d3d11"), hwdec),
             ("gpu", None, "auto-safe"),
             ("direct3d", None, "no"),
         ];
         #[cfg(not(target_os = "windows"))]
-        let vo_attempts: &[(&str, Option<&str>, &str)] =
-            &[("gpu", None, hwdec), ("gpu", None, "no"), ("x11", None, "no")];
+        let vo_attempts: Vec<(&str, Option<&str>, &str)> = if render_api {
+            vec![("libmpv", None, hwdec), ("libmpv", None, "no")]
+        } else {
+            vec![("gpu", None, hwdec), ("gpu", None, "no"), ("x11", None, "no")]
+        };
+        #[cfg(target_os = "windows")]
+        let _ = render_api;
 
         let mut created: Option<MpvHandle> = None;
 
@@ -371,7 +443,10 @@ impl MpvController {
                 handle.set_option("gpu-api", ga);
             }
             handle.set_option("hwdec", dec);
-            handle.set_option("force-window", "immediate");
+            handle.set_option(
+                "force-window",
+                if render_api { "no" } else { "immediate" },
+            );
             handle.set_option("background-color", "#000000");
             handle.set_option("keep-open", "always");
             handle.set_option("idle", "yes");
@@ -692,13 +767,20 @@ mod tests {
 
     #[test]
     fn direct_libmpv_loads_and_initializes_without_crashing() {
-        let dll = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("lib")
-            .join("libmpv-2.dll");
-        if !dll.exists() {
-            return;
-        }
-        let api = MpvRawApi::load(&[dll]).expect("libmpv-2.dll should load cleanly");
+        #[cfg(target_os = "windows")]
+        let candidates = {
+            let dll = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("lib")
+                .join("libmpv-2.dll");
+            if !dll.exists() {
+                return;
+            }
+            vec![dll]
+        };
+        #[cfg(not(target_os = "windows"))]
+        let candidates = MpvController::candidate_library_paths();
+
+        let api = MpvRawApi::load(&candidates).expect("libmpv should load cleanly");
         let ctx = unsafe { (api.create)() };
         assert!(!ctx.is_null());
         let handle = MpvHandle {

@@ -17,13 +17,14 @@ pub fn resolve_catchup_url(
     program_start_ts: i64,
     program_end_ts: i64,
     seek_offset_sec: i64,
+    exact_start: bool,
 ) -> Result<CatchupResolved, String> {
     let now = Utc::now().timestamp();
     let pre_buf = settings.catchup_pre_buffer_min.max(0) * 60;
     let post_buf = settings.catchup_post_buffer_min.max(0) * 60;
 
-    // Apply pre/post buffer only when starting from the program beginning (seek_offset_sec == 0)
-    let raw_start = if seek_offset_sec > 0 {
+    // Program playback may start a little early. A clock seek must stay on the requested second.
+    let raw_start = if exact_start || seek_offset_sec > 0 {
         program_start_ts + seek_offset_sec
     } else {
         program_start_ts - pre_buf
@@ -398,10 +399,26 @@ mod tests {
             "https://live.example.com/ch1.m3u8?token=xyz",
         );
 
-        let res = resolve_catchup_url(&profile, &ch, &settings, 1735732800, 1735736400, 0).unwrap();
+        let res = resolve_catchup_url(&profile, &ch, &settings, 1735732800, 1735736400, 0, false).unwrap();
         assert_eq!(
             res.url,
             "https://live.example.com/ch1.m3u8?token=xyz&utc=1735732800&duration=3600"
         );
+    }
+
+    #[test]
+    fn exact_clock_seek_skips_pre_buffer() {
+        let mut settings = AppSettings::default();
+        settings.catchup_pre_buffer_min = 1;
+        let profile = mock_profile("xtream");
+        let ch = mock_channel(None, None, "http://tv.example.com:8080/live/demo/secret/4421.ts");
+        let start = 1735732800;
+        let end = 1735736400;
+
+        let buffered = resolve_catchup_url(&profile, &ch, &settings, start, end, 0, false).unwrap();
+        let exact = resolve_catchup_url(&profile, &ch, &settings, start, end, 0, true).unwrap();
+
+        assert_eq!(buffered.start_ts, start - 60);
+        assert_eq!(exact.start_ts, start);
     }
 }

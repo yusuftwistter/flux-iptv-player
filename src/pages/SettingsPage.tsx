@@ -249,13 +249,21 @@ export const SettingsPage: React.FC = () => {
                   }}
                   className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-xs text-white outline-none focus:border-sky-500"
                 >
-                  <option value="local">Yerel Akıllı Motor (Anahtarsız — Anında Çalışır)</option>
+                  <option value="local">Yerel Türkçe Model (Anahtarsız — Düşük bellek)</option>
                   <option value="gemini">Google Gemini (Önerilen — Ücretsiz API Katmanı)</option>
                   <option value="ollama">Ollama (Tamamen Yerel PC / İnternetsiz &amp; Ücretsiz)</option>
                   <option value="openai">OpenAI (ChatGPT API)</option>
                   <option value="openrouter">OpenRouter (Çoklu Model)</option>
                 </select>
               </div>
+
+              {(!form.aiProvider || form.aiProvider === 'local') && (
+                <p className="md:col-span-2 text-[11px] leading-relaxed text-slate-400">
+                  Bellek yeterse Türkçe model bir kez indirilir, yetmezse daha küçük hafif model kullanılır.
+                  İkisi de bilgisayarı sürekli meşgul etmez: yalnızca soru sırasında 2 işlemci iş parçacığıyla
+                  çalışır ve kısa süre sonra bellekten çıkar. Bellek yetmezse hızlı katalog araması devreye girer.
+                </p>
+              )}
 
               {form.aiProvider && form.aiProvider !== 'local' && (
                 <div>

@@ -1,3 +1,5 @@
+pub mod local_llm;
+
 use crate::db::{normalize_turkish, Database};
 use crate::models::{
     AiAction, AiAssistantResponse, AiDailyHighlights, AiMediaInsight, AiRecommendation,
@@ -24,7 +26,13 @@ pub fn provider_display_name(settings: &AppSettings) -> String {
         "openai" => format!("OpenAI ({})", settings.ai_model),
         "openrouter" => format!("OpenRouter ({})", settings.ai_model),
         "ollama" => format!("Ollama Yerel ({})", settings.ai_model),
-        _ => "Yerel Akıllı Motor".to_string(),
+        _ => {
+            if local_llm::status().ready {
+                local_llm::active_model_label()
+            } else {
+                "Yerel Akıllı Motor".to_string()
+            }
+        }
     }
 }
 
@@ -239,9 +247,11 @@ pub async fn test_connection(
     base_url: Option<&str>,
 ) -> AiTestResult {
     if provider == "local" {
+        local_llm::start_prepare();
+        let status = local_llm::status();
         return AiTestResult {
             ok: true,
-            message: "Yerel Akıllı Motor aktif (API anahtarı gerekmez, anında çalışır).".to_string(),
+            message: status.message,
             models: vec![],
         };
     }
@@ -324,6 +334,7 @@ pub async fn test_connection(
 
 // ─── Smart Query Parsing & Grounding ────────────────────────────────────────
 
+#[derive(Clone)]
 struct ParsedQueryIntent {
     tokens: Vec<String>,
     min_year: Option<i32>,
@@ -335,6 +346,32 @@ struct ParsedQueryIntent {
     wants_play_now: bool,
     volume_target: Option<f64>,
     tab_target: Option<String>,
+}
+
+fn explicit_play_request(norm: &str) -> bool {
+    if norm.contains("oner") {
+        return false;
+    }
+    norm.split(|ch: char| !ch.is_alphanumeric())
+        .any(|word| matches!(word, "ac" | "oynat" | "baslat" | "izlet"))
+}
+
+fn conversational_query(query: &str) -> bool {
+    let norm = normalize_turkish(query);
+    let words = norm.split_whitespace().count();
+    words >= 5
+        || [
+            "canim",
+            "sikkin",
+            "sikildim",
+            "modum",
+            "kafa dagit",
+            "ne izle",
+            "istiyorum",
+            "oner",
+        ]
+        .iter()
+        .any(|hint| norm.contains(hint))
 }
 
 fn parse_turkish_intent(query: &str) -> ParsedQueryIntent {
@@ -405,9 +442,7 @@ fn parse_turkish_intent(query: &str) -> ParsedQueryIntent {
         || norm.contains("yayin");
     let wants_vod = norm.contains("film") || norm.contains("sinema") || norm.contains("vod");
     let wants_series = norm.contains("dizi") || norm.contains("sezon") || norm.contains("bolum");
-    let wants_play_now =
-        (norm.contains(" ac") || norm.ends_with("ac") || norm.contains("oynat") || norm.contains("baslat"))
-            && !norm.contains("oner");
+    let wants_play_now = explicit_play_request(&norm);
     let wants_multiview = norm.contains("coklu ekran") || norm.contains("multi") || norm.contains("iki kanal");
 
     let tab_target = if wants_multiview {
@@ -422,11 +457,22 @@ fn parse_turkish_intent(query: &str) -> ParsedQueryIntent {
         None
     };
 
-    let tokens: Vec<String> = raw_words
+    let mut tokens: Vec<String> = raw_words
         .into_iter()
         .filter(|w| w.len() >= 2 && !stop.contains(*w) && w.parse::<f64>().is_err())
         .map(|w| w.to_string())
         .collect();
+
+    // Natural paraphrases the keyword parser would otherwise miss.
+    if norm.contains("komik") && !tokens.iter().any(|token| token == "komedi") {
+        tokens.push("komedi".to_string());
+    }
+    if (norm.contains("cocuk") || norm.contains("ailece"))
+        && !tokens.iter().any(|token| token == "aile")
+    {
+        tokens.push("aile".to_string());
+        tokens.push("animasyon".to_string());
+    }
 
     ParsedQueryIntent {
         tokens,
@@ -509,7 +555,9 @@ fn expand_semantic_terms(tokens: &[String], wants_sports: bool) -> Vec<String> {
     for t in tokens {
         push(t);
         for (key, alts) in synonyms {
-            if t == key || t.starts_with(key) {
+            // Prefix matching turned a movie title such as "kahramanlar" into
+            // Avengers and Marvel results. Synonyms apply only to the whole word.
+            if t == key {
                 for a in *alts {
                     push(a);
                 }
@@ -528,7 +576,30 @@ fn expand_semantic_terms(tokens: &[String], wants_sports: bool) -> Vec<String> {
 
 fn clean_dedup_name(name: &str) -> String {
     let norm = normalize_turkish(name);
-    norm.split_whitespace().collect::<Vec<_>>().join(" ")
+    norm.chars()
+        .map(|ch| if ch.is_alphanumeric() { ch } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn text_has_term(hay_norm: &str, term: &str) -> bool {
+    if term.is_empty() {
+        return false;
+    }
+    if term.contains(' ') {
+        return hay_norm.contains(term);
+    }
+    hay_norm
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .any(|word| word == term || (term.len() >= 4 && word.starts_with(term)))
+}
+
+fn title_covers_tokens(title: &str, tokens: &[String]) -> bool {
+    let norm = normalize_turkish(title);
+    !tokens.is_empty() && tokens.iter().all(|token| text_has_term(&norm, token))
 }
 
 fn score_structured_match(
@@ -559,17 +630,17 @@ fn score_structured_match(
     }
 
     for tok in raw_tokens {
-        if t_norm.contains(tok.as_str()) {
+        if text_has_term(&t_norm, tok) {
             score += 80;
             if best_reason == "Katalog eşleşmesi" {
                 best_reason = "Başlık eşleşmesi";
             }
-        } else if g_norm.contains(tok.as_str()) || c_norm.contains(tok.as_str()) {
+        } else if text_has_term(&g_norm, tok) || text_has_term(&c_norm, tok) {
             score += 40;
             if best_reason == "Katalog eşleşmesi" {
                 best_reason = "Tür / kategori eşleşmesi";
             }
-        } else if e_norm.contains(tok.as_str()) {
+        } else if text_has_term(&e_norm, tok) {
             score += 22;
             if best_reason == "Katalog eşleşmesi" {
                 best_reason = "Konu / oyuncu eşleşmesi";
@@ -582,17 +653,17 @@ fn score_structured_match(
         if raw_tokens.contains(syn) {
             continue;
         }
-        if t_norm.contains(syn.as_str()) {
+        if text_has_term(&t_norm, syn) {
             score += 36;
             if best_reason == "Katalog eşleşmesi" {
                 best_reason = "İlgili başlık eşleşmesi";
             }
-        } else if g_norm.contains(syn.as_str()) || c_norm.contains(syn.as_str()) {
+        } else if text_has_term(&g_norm, syn) || text_has_term(&c_norm, syn) {
             score += 28;
             if best_reason == "Katalog eşleşmesi" {
                 best_reason = "Tür eşleşmesi";
             }
-        } else if e_norm.contains(syn.as_str()) {
+        } else if text_has_term(&e_norm, syn) {
             score += 12;
         }
     }
@@ -621,7 +692,32 @@ pub async fn run_assistant_query(
     query: &str,
 ) -> Result<AiAssistantResponse, String> {
     let settings = db.get_settings()?;
-    let intent = parse_turkish_intent(query);
+    let rule_intent = parse_turkish_intent(query);
+    let mut intent = rule_intent.clone();
+    let mut used_light_llm = false;
+    let shortcut = intent.volume_target.is_some() || intent.tab_target.is_some();
+    let local_provider = settings.ai_provider == "local" || settings.ai_provider.trim().is_empty();
+    // Short catalog lookups stay on the keyword engine. Conversational Turkish
+    // questions go to the local model, which is the 1.5B Turkish model when memory allows.
+    let rules_clear = !intent.tokens.is_empty()
+        || intent.wants_sports
+        || intent.wants_live
+        || intent.wants_vod
+        || intent.wants_series
+        || intent.min_year.is_some()
+        || intent.min_rating.is_some();
+    let ask_model = !rules_clear || conversational_query(query);
+    if !shortcut && local_provider && ask_model {
+        if let Ok(Some(llm_intent)) = tokio::time::timeout(
+            std::time::Duration::from_millis(local_llm::query_budget_ms()),
+            local_llm::interpret_query(query),
+        )
+        .await
+        {
+            apply_llm_intent(&mut intent, llm_intent);
+            used_light_llm = true;
+        }
+    }
     let full_query_norm = normalize_turkish(query.trim());
 
     // Direct volume / tab shortcut
@@ -665,8 +761,8 @@ pub async fn run_assistant_query(
     }
 
     // Expand search terms (Turkish <-> English genres + sports keywords)
-    let search_terms = expand_semantic_terms(&intent.tokens, intent.wants_sports);
-    let has_specific_query = !intent.tokens.is_empty() || intent.wants_sports;
+    let mut search_terms = expand_semantic_terms(&intent.tokens, intent.wants_sports);
+    let mut has_specific_query = !intent.tokens.is_empty() || intent.wants_sports;
 
     // Search ACROSS THE ENTIRE SQLITE CATALOG (not just top 300!)
     let mut live_pool = db.list_live_candidates_for_ai(profile_id, &search_terms, 120)?;
@@ -685,6 +781,51 @@ pub async fn run_assistant_query(
             live_pool = db.list_live_candidates_for_ai(profile_id, &prefixes, 80)?;
             vod_pool = db.list_vod_candidates_for_ai(profile_id, &prefixes, 100)?;
             series_pool = db.list_series_candidates_for_ai(profile_id, &prefixes, 80)?;
+        }
+    }
+
+    // A weak local rewrite must not erase a query the keyword engine can still answer.
+    if used_light_llm && live_pool.is_empty() && vod_pool.is_empty() && series_pool.is_empty() {
+        intent = rule_intent.clone();
+        used_light_llm = false;
+        search_terms = expand_semantic_terms(&intent.tokens, intent.wants_sports);
+        has_specific_query = !intent.tokens.is_empty() || intent.wants_sports;
+        live_pool = db.list_live_candidates_for_ai(profile_id, &search_terms, 120)?;
+        vod_pool = db.list_vod_candidates_for_ai(profile_id, &search_terms, 150)?;
+        series_pool = db.list_series_candidates_for_ai(profile_id, &search_terms, 120)?;
+    }
+
+    // If the keyword search found nothing, give the light model one short chance.
+    if live_pool.is_empty()
+        && vod_pool.is_empty()
+        && series_pool.is_empty()
+        && !used_light_llm
+        && !shortcut
+        && local_provider
+    {
+        if let Ok(Some(llm_intent)) = tokio::time::timeout(
+            std::time::Duration::from_millis(local_llm::query_budget_ms()),
+            local_llm::interpret_query(query),
+        )
+        .await
+        {
+            intent = rule_intent.clone();
+            apply_llm_intent(&mut intent, llm_intent);
+            used_light_llm = true;
+            search_terms = expand_semantic_terms(&intent.tokens, intent.wants_sports);
+            has_specific_query = !intent.tokens.is_empty() || intent.wants_sports;
+            live_pool = db.list_live_candidates_for_ai(profile_id, &search_terms, 120)?;
+            vod_pool = db.list_vod_candidates_for_ai(profile_id, &search_terms, 150)?;
+            series_pool = db.list_series_candidates_for_ai(profile_id, &search_terms, 120)?;
+            if live_pool.is_empty() && vod_pool.is_empty() && series_pool.is_empty() {
+                intent = rule_intent;
+                used_light_llm = false;
+                search_terms = expand_semantic_terms(&intent.tokens, intent.wants_sports);
+                has_specific_query = !intent.tokens.is_empty() || intent.wants_sports;
+                live_pool = db.list_live_candidates_for_ai(profile_id, &search_terms, 120)?;
+                vod_pool = db.list_vod_candidates_for_ai(profile_id, &search_terms, 150)?;
+                series_pool = db.list_series_candidates_for_ai(profile_id, &search_terms, 120)?;
+            }
         }
     }
 
@@ -823,6 +964,25 @@ pub async fn run_assistant_query(
         .filter(|(text_sc, _, _, _, _)| !has_specific_query || *text_sc > 0)
         .collect();
     scored_series.sort_by(|a, b| b.1.cmp(&a.1));
+
+    // A title search that already hit every word should not be padded with
+    // titles that only share a common word such as "efsanesi".
+    if intent.tokens.len() >= 2 {
+        let complete_title = scored_live
+            .iter()
+            .any(|(_, _, _, ch, _, _)| title_covers_tokens(&ch.name, &intent.tokens))
+            || scored_vod
+                .iter()
+                .any(|(_, _, _, vod, _)| title_covers_tokens(&vod.name, &intent.tokens))
+            || scored_series
+                .iter()
+                .any(|(_, _, _, series, _)| title_covers_tokens(&series.name, &intent.tokens));
+        if complete_title {
+            scored_live.retain(|(_, _, _, ch, _, _)| title_covers_tokens(&ch.name, &intent.tokens));
+            scored_vod.retain(|(_, _, _, vod, _)| title_covers_tokens(&vod.name, &intent.tokens));
+            scored_series.retain(|(_, _, _, series, _)| title_covers_tokens(&series.name, &intent.tokens));
+        }
+    }
 
     // If remote AI is configured, send grounded top candidates to LLM
     if has_remote_config(&settings) {
@@ -1107,16 +1267,14 @@ En fazla 8 öneri ver ve aynı isimli içeriği tekrar etme. Kullanıcı açık�
     combined.sort_by(|a, b| b.0.cmp(&a.0));
     let recs: Vec<AiRecommendation> = combined.into_iter().take(8).map(|(_, r)| r).collect();
 
+    // Film and series searches stay in the result list. Jumping straight to the
+    // first hit hid the other matches. Live TV may still start when the user
+    // explicitly asked to open or play a channel.
     let mut action: Option<AiAction> = None;
     if intent.wants_play_now {
-        if let Some(first) = recs.first() {
-            let act_type = match first.kind.as_str() {
-                "live" => "play_live",
-                "vod" => "play_vod",
-                _ => "open_series",
-            };
+        if let Some(first) = recs.first().filter(|item| item.kind == "live") {
             action = Some(AiAction {
-                action_type: act_type.to_string(),
+                action_type: "play_live".to_string(),
                 target_id: Some(first.id.clone()),
                 target_name: Some(first.name.clone()),
                 value: None,
@@ -1147,11 +1305,61 @@ En fazla 8 öneri ver ve aynı isimli içeriği tekrar etme. Kullanıcı açık�
 
     Ok(AiAssistantResponse {
         reply,
-        engine_label: "Yerel Akıllı Motor".to_string(),
+        engine_label: if used_light_llm {
+            local_llm::active_model_label()
+        } else {
+            "Yerel Akıllı Motor".to_string()
+        },
         used_remote_ai: false,
         recommendations: recs,
         action,
     })
+}
+
+fn apply_llm_intent(intent: &mut ParsedQueryIntent, llm: local_llm::LlmQueryIntent) {
+    let mut tokens = Vec::new();
+    for term in llm.terms {
+        let norm = normalize_turkish(&term);
+        if !norm.is_empty() && !tokens.contains(&norm) {
+            tokens.push(norm);
+        }
+    }
+    if !tokens.is_empty() {
+        intent.tokens = tokens;
+    }
+    if llm.sports {
+        intent.wants_sports = true;
+        intent.wants_live = true;
+    }
+    match llm.kind.as_deref() {
+        Some("live") => {
+            intent.wants_live = true;
+            intent.wants_vod = false;
+            intent.wants_series = false;
+        }
+        Some("vod") => {
+            intent.wants_vod = true;
+            intent.wants_live = false;
+            intent.wants_series = false;
+        }
+        Some("series") => {
+            intent.wants_series = true;
+            intent.wants_live = false;
+            intent.wants_vod = false;
+        }
+        _ => {}
+    }
+    if llm.min_year.is_some() {
+        intent.min_year = llm.min_year;
+    }
+    if llm.min_rating.is_some() {
+        intent.min_rating = llm.min_rating;
+    }
+    // The model often marks ordinary searches as play. Only the user's own
+    // wording can start playback, and movies stay in the result list.
+    if intent.tab_target.is_none() {
+        intent.tab_target = llm.tab;
+    }
 }
 
 // ─── Media AI Insight (Non-repetitive analysis + Wikipedia + Similar Catalog) ────
@@ -1321,7 +1529,7 @@ fn find_similar_in_catalog(
     director: Option<&str>,
     cast: Option<&str>,
 ) -> Vec<AiRecommendation> {
-    let cur_clean = clean_dedup_name(current_title);
+    let cur_clean = clean_dedup_name(&clean_media_title(current_title));
     let base_title = clean_media_title(current_title);
     let base_words: Vec<String> = normalize_turkish(&base_title)
         .split_whitespace()
@@ -1350,7 +1558,7 @@ fn find_similar_in_catalog(
 
     let genres: Vec<String> = genre
         .unwrap_or("")
-        .split(&[',', '/', '|', '-'][..])
+        .split(&[',', '/', '|'][..])
         .map(|s| s.trim())
         .filter(|s| s.len() >= 3)
         .take(3)
@@ -1382,7 +1590,7 @@ fn find_similar_in_catalog(
     if kind == "series" {
         if let Ok(pool) = db.list_series_candidates_for_ai(profile_id, &search_terms, 80) {
             for (item, cn) in pool {
-                let key = clean_dedup_name(&item.name);
+                let key = clean_dedup_name(&clean_media_title(&item.name));
                 if key == cur_clean || !seen.insert(key) {
                     continue;
                 }
@@ -1443,7 +1651,7 @@ fn find_similar_in_catalog(
         }
     } else if let Ok(pool) = db.list_vod_candidates_for_ai(profile_id, &search_terms, 80) {
         for (item, cn) in pool {
-            let key = clean_dedup_name(&item.name);
+            let key = clean_dedup_name(&clean_media_title(&item.name));
             if key == cur_clean || !seen.insert(key) {
                 continue;
             }
@@ -1525,26 +1733,29 @@ pub async fn enrich_media_insight(
 ) -> Result<AiMediaInsight, String> {
     let settings = db.get_settings()?;
     let cache_key = format!(
-        "insight_v2:{}:{}:{}:{}",
+        "insight_v4:{}:{}:{}:{}",
         settings.ai_provider,
         kind,
         normalize_turkish(title),
         year.unwrap_or("")
     );
 
-    let similar_items = profile_id
-        .map(|pid| find_similar_in_catalog(db, pid, title, kind, genre, director, cast))
-        .unwrap_or_default();
-
     if let Ok(Some(cached_json)) = db.get_ai_cache(&cache_key, 60 * 60 * 24 * 14) {
         if let Ok(mut parsed) = serde_json::from_str::<AiMediaInsight>(&cached_json) {
             parsed.cached = true;
-            if parsed.similar_items.is_empty() && !similar_items.is_empty() {
-                parsed.similar_items = similar_items;
+            if parsed.similar_items.is_empty() {
+                if let Some(pid) = profile_id {
+                    parsed.similar_items =
+                        find_similar_in_catalog(db, pid, title, kind, genre, director, cast);
+                }
             }
             return Ok(parsed);
         }
     }
+
+    let similar_items = profile_id
+        .map(|pid| find_similar_in_catalog(db, pid, title, kind, genre, director, cast))
+        .unwrap_or_default();
 
     if has_remote_config(&settings) {
         let system_prompt = "Sen sinema ve dizi eleştirmeni bir Türkçe AI asistanısın. \
@@ -1689,12 +1900,9 @@ Yanıtı SADECE şu JSON formatında ver: \
         });
     }
 
-    // Try real Wikipedia background enrichment (only kept if genuinely different from existing_plot!)
-    let wiki_ctx = fetch_wikipedia_context(title).await.filter(|w| {
-        existing_plot
-            .map(|p| text_overlap_ratio(w, p) < 0.55)
-            .unwrap_or(true)
-    });
+    // Keep the card local and immediate. The 0.5B model echoes prompts here,
+    // and a Wikipedia extract just repeats the plot the user already sees.
+    let wiki_ctx: Option<String> = None;
 
     let mut commentary_parts: Vec<String> = Vec::new();
     if let Some(ref w) = wiki_ctx {
@@ -1851,6 +2059,181 @@ Yanıtı SADECE şu JSON formatında ver: \
     Ok(insight)
 }
 
+#[derive(Deserialize)]
+struct LocalDailyPickPayload {
+    headline: Option<String>,
+    picks: Option<Vec<String>>,
+}
+
+fn short_label(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.chars().count() <= 42 {
+        trimmed.to_string()
+    } else {
+        trimmed.chars().take(42).collect()
+    }
+}
+
+async fn curate_daily_with_local_llm(
+    best_live: &[(i32, &Channel, &Option<EpgProgram>, &Option<String>)],
+    best_vod: &[(i32, &VodItem, &Option<String>)],
+    best_series: &[(i32, &SeriesItem, &Option<String>)],
+    history: &[WatchProgress],
+    force_refresh: bool,
+    now: i64,
+) -> Option<AiDailyHighlights> {
+    let rot = if force_refresh { (now as usize) % 5 } else { 0 };
+    let mut alias_live: Vec<(String, &Channel, &Option<EpgProgram>, &Option<String>)> = Vec::new();
+    let mut alias_vod: Vec<(String, &VodItem, &Option<String>)> = Vec::new();
+    let mut alias_series: Vec<(String, &SeriesItem, &Option<String>)> = Vec::new();
+    let mut lines = Vec::new();
+
+    lines.push("Canlı:".to_string());
+    if !best_live.is_empty() {
+        for (idx, (_, ch, ep, cn)) in best_live.iter().cycle().skip(rot).take(best_live.len().min(4)).enumerate() {
+            let alias = format!("L{}", idx + 1);
+            lines.push(format!(
+                "{} {} | {}",
+                alias,
+                short_label(&ch.name),
+                short_label(ep.as_ref().map(|p| p.title.as_str()).unwrap_or(""))
+            ));
+            alias_live.push((alias, *ch, ep, cn));
+        }
+    }
+    lines.push("Film:".to_string());
+    if !best_vod.is_empty() {
+        for (idx, (_, item, cn)) in best_vod.iter().cycle().skip(rot).take(best_vod.len().min(6)).enumerate() {
+            let alias = format!("M{}", idx + 1);
+            lines.push(format!(
+                "{} {} | {} | {} | {}",
+                alias,
+                short_label(&item.name),
+                item.year.as_deref().unwrap_or(""),
+                item.rating.as_deref().unwrap_or(""),
+                short_label(item.genre.as_deref().unwrap_or(""))
+            ));
+            alias_vod.push((alias, *item, *cn));
+        }
+    }
+    lines.push("Dizi:".to_string());
+    if !best_series.is_empty() {
+        for (idx, (_, item, cn)) in best_series.iter().cycle().skip(rot).take(best_series.len().min(5)).enumerate() {
+        let alias = format!("S{}", idx + 1);
+        lines.push(format!(
+            "{} {} | {} | {} | {}",
+            alias,
+            short_label(&item.name),
+            item.year.as_deref().unwrap_or(""),
+            item.rating.as_deref().unwrap_or(""),
+            short_label(item.genre.as_deref().unwrap_or(""))
+        ));
+            alias_series.push((alias, *item, cn));
+        }
+    }
+    if alias_live.is_empty() && alias_vod.is_empty() && alias_series.is_empty() {
+        return None;
+    }
+
+    let watched = history
+        .iter()
+        .take(4)
+        .map(|h| short_label(&h.title))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let system = "Bugünün IPTV seçkisini yap. Sadece JSON ver: {\"headline\":\"bugün için gerçek bir Türkçe cümle\",\"picks\":[\"L1\",\"M1\",\"M2\",\"S1\",\"S2\"]}. headline alanına örnek metni kopyalama. Listede olmayan kod yazma. Tam 1 canlı, 2 film ve 2 dizi seç.";
+    let user = format!(
+        "İzlenen: {}\n{}\n5 kod seç.",
+        if watched.is_empty() { "yok" } else { &watched },
+        lines.join("\n")
+    );
+    let raw = local_llm::complete_json(system, &user, 180).await?;
+    let json = extract_json_object(&raw)?;
+    let parsed: LocalDailyPickPayload = serde_json::from_str(&json).ok()?;
+
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+    for pick in parsed.picks.unwrap_or_default() {
+        let key = pick.trim().to_ascii_uppercase();
+        if let Some((_, ch, ep, cn)) = alias_live.iter().find(|(alias, _, _, _)| alias == &key) {
+            if seen.insert(clean_dedup_name(&ch.name)) {
+                items.push(AiRecommendation {
+                    kind: "live".into(),
+                    id: ch.id.clone(),
+                    name: ch.name.clone(),
+                    poster: ch.logo.clone(),
+                    subtitle: ep.as_ref().map(|p| format!("Şu an: {}", p.title)).or_else(|| (*cn).clone()),
+                    reason: ep
+                        .as_ref()
+                        .map(|p| format!("Şu an: {}", p.title))
+                        .unwrap_or_else(|| "Bugünün canlı seçkisi".into()),
+                    badge: Some("Canlı TV".into()),
+                    rating: None,
+                    year: None,
+                    stream_url: Some(ch.stream_url.clone()),
+                });
+            }
+        } else if let Some((_, item, cn)) = alias_vod.iter().find(|(alias, _, _)| alias == &key) {
+            if seen.insert(clean_dedup_name(&item.name)) {
+                items.push(AiRecommendation {
+                    kind: "vod".into(),
+                    id: item.id.clone(),
+                    name: item.name.clone(),
+                    poster: item.poster.clone(),
+                    subtitle: item.genre.clone().or_else(|| (*cn).clone()),
+                    reason: "Hafif modelin bugünkü film seçkisi".into(),
+                    badge: Some("Film".into()),
+                    rating: item.rating.clone().filter(|x| parse_rating(Some(x)) > 0.0),
+                    year: item.year.clone(),
+                    stream_url: Some(item.stream_url.clone()),
+                });
+            }
+        } else if let Some((_, item, cn)) = alias_series.iter().find(|(alias, _, _)| alias == &key) {
+            if seen.insert(clean_dedup_name(&item.name)) {
+                items.push(AiRecommendation {
+                    kind: "series".into(),
+                    id: item.id.clone(),
+                    name: item.name.clone(),
+                    poster: item.poster.clone(),
+                    subtitle: item.genre.clone().or_else(|| (*cn).clone()),
+                    reason: "Hafif modelin bugünkü dizi seçkisi".into(),
+                    badge: Some("Dizi".into()),
+                    rating: item.rating.clone().filter(|x| parse_rating(Some(x)) > 0.0),
+                    year: item.year.clone(),
+                    stream_url: None,
+                });
+            }
+        }
+        if items.len() >= 5 {
+            break;
+        }
+    }
+    let live_count = items.iter().filter(|item| item.kind == "live").count();
+    let vod_count = items.iter().filter(|item| item.kind == "vod").count();
+    let series_count = items.iter().filter(|item| item.kind == "series").count();
+    if live_count != 1 || vod_count < 2 || series_count < 2 {
+        return None;
+    }
+    let headline = parsed
+        .headline
+        .map(|text| text.trim().to_string())
+        .filter(|text| {
+            let lower = text.to_lowercase();
+            !text.is_empty()
+                && !lower.contains("kısa türkçe")
+                && !lower.contains("kisa turkce")
+                && !text.contains('|')
+                && !text.starts_with("L1")
+        })
+        .unwrap_or_else(|| "Türkçe model kataloğunuzdan bugünün seçkisini hazırladı.".into());
+    Some(AiDailyHighlights {
+        headline,
+        engine_label: "Yerel Türkçe Model".into(),
+        generated_at: now,
+        items,
+    })
+}
+
 // ─── AI Daily Highlights for HomePage (Dedicated Smart 5-Slot Curator) ──────
 
 pub async fn get_daily_highlights(
@@ -1859,7 +2242,7 @@ pub async fn get_daily_highlights(
     force_refresh: bool,
 ) -> Result<AiDailyHighlights, String> {
     let settings = db.get_settings()?;
-    let cache_key = format!("daily_v2:{}:{}", profile_id, settings.ai_provider);
+    let cache_key = format!("daily_v5:{}:{}", profile_id, settings.ai_provider);
 
     if !force_refresh {
         if let Ok(Some(cached_json)) = db.get_ai_cache(&cache_key, 60 * 60 * 3) {
@@ -2001,6 +2384,30 @@ pub async fn get_daily_highlights(
         })
         .collect();
     best_series.sort_by(|a, b| b.0.cmp(&a.0));
+
+    // The 1.5B Turkish model can pick from the alias list. The 0.5B fallback stays on the curator.
+    if (settings.ai_provider == "local" || settings.ai_provider.trim().is_empty())
+        && local_llm::using_turkish_model()
+    {
+        if let Ok(Some(highlights)) = tokio::time::timeout(
+            std::time::Duration::from_millis(8000),
+            curate_daily_with_local_llm(
+                &best_live,
+                &best_vod,
+                &best_series,
+                &history,
+                force_refresh,
+                now,
+            ),
+        )
+        .await
+        {
+            if let Ok(s) = serde_json::to_string(&highlights) {
+                let _ = db.set_ai_cache(&cache_key, &s);
+            }
+            return Ok(highlights);
+        }
+    }
 
     // If Remote AI (Gemini/Ollama/OpenAI/OpenRouter) is configured, let it curate the best 5!
     if has_remote_config(&settings) {
@@ -2327,6 +2734,27 @@ mod tests {
         assert_eq!(i.min_rating, Some(7.5));
         assert!(i.wants_vod);
         assert!(i.tokens.contains(&"gerilim".to_string()));
+        assert!(!i.wants_play_now);
+    }
+
+    #[test]
+    fn bilim_kurgu_stays_one_genre() {
+        let genres: Vec<&str> = "Aksiyon, Bilim-Kurgu"
+            .split(&[',', '/', '|'][..])
+            .map(str::trim)
+            .filter(|part| part.len() >= 3)
+            .collect();
+        assert_eq!(genres, vec!["Aksiyon", "Bilim-Kurgu"]);
+    }
+
+    #[test]
+    fn match_query_is_not_treated_as_open_command() {
+        let sports = parse_turkish_intent("şu an hangi spor kanallarında canlı maç var?");
+        assert!(!sports.wants_play_now);
+        let open = parse_turkish_intent("trt 1 aç");
+        assert!(open.wants_play_now);
+        let movie = parse_turkish_intent("legend of the white dragon");
+        assert!(!movie.wants_play_now);
     }
 
     #[test]
@@ -2443,5 +2871,116 @@ mod tests {
 
         assert_eq!(res.recommendations.len(), 1);
         assert_eq!(res.recommendations[0].name, "Superman (2025)");
+        assert!(res.action.is_none(), "movie search should stay on the result list");
+    }
+
+    #[test]
+    fn title_search_keeps_the_named_movie_and_drops_shared_word_noise() {
+        let intent = parse_turkish_intent("akbaba kahramanlar efsanesi");
+        assert_eq!(
+            intent.tokens,
+            vec![
+                "akbaba".to_string(),
+                "kahramanlar".to_string(),
+                "efsanesi".to_string()
+            ]
+        );
+        let expanded = expand_semantic_terms(&intent.tokens, false);
+        assert!(
+            !expanded.iter().any(|term| term == "avengers" || term == "marvel"),
+            "title words must not expand into superhero synonyms: {expanded:?}"
+        );
+
+        let tmp = std::env::temp_dir().join(format!("flux_ai_title_{}.sqlite", uuid::Uuid::new_v4()));
+        let db = Database::open(tmp.clone()).unwrap();
+        let prof = db
+            .create_profile(CreateProfileInput {
+                name: "Test".into(),
+                source_type: "m3u_url".into(),
+                server_url: None,
+                username: None,
+                password: None,
+                m3u_url: Some("https://example.com/a.m3u".into()),
+                epg_url: None,
+                user_agent: None,
+                epg_offset_minutes: Some(0),
+                stream_format: Some("ts".into()),
+            })
+            .unwrap();
+
+        let vod = |id: &str, name: &str, plot: &str, rating: &str| VodItem {
+            id: id.into(),
+            profile_id: prof.id.clone(),
+            stream_id: id.into(),
+            name: name.into(),
+            category_id: "c1".into(),
+            poster: None,
+            stream_url: format!("http://x/{id}.mp4"),
+            container_ext: Some("mp4".into()),
+            rating: Some(rating.into()),
+            year: Some("2025".into()),
+            plot: Some(plot.into()),
+            cast: None,
+            director: None,
+            genre: Some("Dram".into()),
+            duration: None,
+            added_at: None,
+            is_favorite: false,
+            is_watched: false,
+            progress_sec: None,
+            duration_sec: None,
+        };
+        let vods = vec![
+            vod(
+                "v1",
+                "Akbaba Kahramanlar Efsanesi (2025)",
+                "Bir kasaba hikayesi",
+                "7.1",
+            ),
+            vod(
+                "v2",
+                "Avengers: Endgame (2019)",
+                "Dünyanın kahramanlar ekibi son savaşa girer",
+                "8.2",
+            ),
+            vod(
+                "v3",
+                "Avengers Endgame (2019)",
+                "Kahramanlar yeniden toplanır",
+                "8.2",
+            ),
+        ];
+        let series = vec![SeriesItem {
+            id: "s1".into(),
+            profile_id: prof.id.clone(),
+            series_id: "9".into(),
+            name: "Ronaldinho Efsanesi (2026)".into(),
+            category_id: "c2".into(),
+            poster: None,
+            rating: Some("8.0".into()),
+            year: Some("2026".into()),
+            plot: Some("Bir futbol efsanesi".into()),
+            cast: None,
+            director: None,
+            genre: Some("Belgesel".into()),
+            last_modified: None,
+            is_favorite: false,
+        }];
+        db.replace_profile_content(&prof.id, &[], &[], &vods, &series)
+            .unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let res = rt
+            .block_on(run_assistant_query(
+                &db,
+                &prof.id,
+                "akbaba kahramanlar efsanesi",
+            ))
+            .unwrap();
+        let _ = std::fs::remove_file(&tmp);
+
+        assert_eq!(res.recommendations.len(), 1, "{:?}", res.recommendations.iter().map(|r| &r.name).collect::<Vec<_>>());
+        assert_eq!(res.recommendations[0].name, "Akbaba Kahramanlar Efsanesi (2025)");
+        assert!(res.action.is_none());
     }
 }

@@ -11,6 +11,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type { Channel } from '@/types/iptv';
+import { syncSystemAudioMute, useSystemAudioMute } from '@/hooks/useSystemAudioMute';
 
 function toHlsUrl(url: string): string {
   if (/\/live\/.+\.ts(\?.*)?$/i.test(url)) {
@@ -27,6 +28,18 @@ interface Props {
 
 const PREVIEW_ENABLED_KEY = 'fluxiptv_live_preview_enabled';
 const PREVIEW_MUTED_KEY = 'fluxiptv_live_preview_muted';
+const PREVIEW_VOLUME_KEY = 'fluxiptv_live_preview_volume';
+
+function readPreviewVolume(): number {
+  try {
+    const raw = localStorage.getItem(PREVIEW_VOLUME_KEY);
+    const value = raw == null ? 0.8 : Number(raw);
+    if (!Number.isFinite(value)) return 0.8;
+    return Math.min(1, Math.max(0, value));
+  } catch {
+    return 0.8;
+  }
+}
 
 export const ChannelPreviewPlayer: React.FC<Props> = ({
   channel,
@@ -52,7 +65,14 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
   const [loading, setLoading] = useState(false);
   const [hasVideo, setHasVideo] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [volume, setVolume] = useState(0.8);
+  const [volume, setVolume] = useState(readPreviewVolume);
+  const volumeRef = useRef(volume);
+  const mutedRef = useRef(muted);
+  const lastAudibleVolumeRef = useRef(volume > 0 ? volume : 0.8);
+  const { systemMuted, noteLocalMuteChange } = useSystemAudioMute();
+  const systemMuteBaselineRef = useRef<boolean | null>(null);
+  volumeRef.current = volume;
+  mutedRef.current = muted;
 
   const toggleEnabled = () => {
     setEnabled((prev) => {
@@ -66,17 +86,73 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
     });
   };
 
-  const toggleMuted = () => {
-    setMuted((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem(PREVIEW_MUTED_KEY, String(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
+  const persistMuted = (next: boolean) => {
+    try {
+      localStorage.setItem(PREVIEW_MUTED_KEY, String(next));
+    } catch {
+      // ignore
+    }
   };
+
+  const persistVolume = (next: number) => {
+    try {
+      localStorage.setItem(PREVIEW_VOLUME_KEY, String(next));
+    } catch {
+      // ignore
+    }
+  };
+
+  const toggleMuted = () => {
+    const silent = mutedRef.current || volumeRef.current === 0;
+    if (silent) {
+      const restored =
+        volumeRef.current > 0 ? volumeRef.current : lastAudibleVolumeRef.current || 0.8;
+      setVolume(restored);
+      persistVolume(restored);
+      setMuted(false);
+      persistMuted(false);
+      noteLocalMuteChange();
+      syncSystemAudioMute(false);
+      return;
+    }
+    if (volumeRef.current > 0) {
+      lastAudibleVolumeRef.current = volumeRef.current;
+    }
+    setMuted(true);
+    persistMuted(true);
+    noteLocalMuteChange();
+    syncSystemAudioMute(true);
+  };
+
+  useEffect(() => {
+    if (suspended || !enabled) {
+      systemMuteBaselineRef.current = null;
+      return;
+    }
+    if (!mutedRef.current) syncSystemAudioMute(false);
+  }, [suspended, enabled]);
+
+  useEffect(() => {
+    if (suspended || !enabled || systemMuted === null) return;
+    if (systemMuteBaselineRef.current === null) {
+      systemMuteBaselineRef.current = systemMuted;
+      return;
+    }
+    if (systemMuteBaselineRef.current === systemMuted) return;
+    systemMuteBaselineRef.current = systemMuted;
+    if (systemMuted) {
+      if (volumeRef.current > 0) lastAudibleVolumeRef.current = volumeRef.current;
+      setMuted(true);
+      persistMuted(true);
+      return;
+    }
+    const restored =
+      volumeRef.current > 0 ? volumeRef.current : lastAudibleVolumeRef.current || 0.8;
+    setVolume(restored);
+    persistVolume(restored);
+    setMuted(false);
+    persistMuted(false);
+  }, [systemMuted, suspended, enabled]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -100,11 +176,26 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
     const hlsUrl = toHlsUrl(channel.streamUrl);
     let hls: Hls | null = null;
     let networkRetries = 0;
+    let started = false;
+    const loadTimer = window.setTimeout(() => {
+      if (started) return;
+      setLoading(false);
+      setHasVideo(false);
+      setError('Yayın yüklenemedi. Kanalı yeniden deneyin.');
+      if (hls) {
+        hls.destroy();
+        hls = null;
+      }
+      video.pause();
+    }, 12000);
 
     const onPlaying = () => {
+      started = true;
+      window.clearTimeout(loadTimer);
       setLoading(false);
       setHasVideo(true);
       setPaused(false);
+      setError(null);
     };
     const onWaiting = () => setLoading(true);
     const onPause = () => setPaused(true);
@@ -123,8 +214,8 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
       hls.loadSource(hlsUrl);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        video.volume = volume;
-        video.muted = muted;
+        video.volume = volumeRef.current;
+        video.muted = mutedRef.current;
         video.play().catch(() => {
           // If browser blocks unmuted autoplay, fallback to muted playback automatically
           video.muted = true;
@@ -146,8 +237,8 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
       });
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
       video.src = hlsUrl;
-      video.volume = volume;
-      video.muted = muted;
+      video.volume = volumeRef.current;
+      video.muted = mutedRef.current;
       video.play().catch(() => {});
     } else {
       setLoading(false);
@@ -155,6 +246,7 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
     }
 
     return () => {
+      window.clearTimeout(loadTimer);
       video.removeEventListener('playing', onPlaying);
       video.removeEventListener('waiting', onWaiting);
       video.removeEventListener('pause', onPause);
@@ -278,9 +370,13 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
             </button>
 
             <button
-              onClick={toggleMuted}
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                toggleMuted();
+              }}
               className="rounded-lg bg-white/10 p-1.5 text-white backdrop-blur transition hover:bg-white/20"
-              title={muted ? 'Sesi Aç' : 'Sessize Al'}
+              title={muted || volume === 0 ? 'Sesi Aç' : 'Sessize Al'}
             >
               {muted || volume === 0 ? (
                 <VolumeX className="h-3.5 w-3.5 text-rose-300" />
@@ -295,12 +391,23 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
               max={1}
               step={0.05}
               value={muted ? 0 : volume}
+              style={{ ['--dvr-fill' as string]: `${Math.round((muted ? 0 : volume) * 100)}%` }}
               onChange={(e) => {
                 const v = Number(e.target.value);
+                if (v > 0) lastAudibleVolumeRef.current = v;
                 setVolume(v);
-                if (v > 0 && muted) toggleMuted();
+                persistVolume(v);
+                if (v > 0 && mutedRef.current) {
+                  setMuted(false);
+                  persistMuted(false);
+                  noteLocalMuteChange();
+                  syncSystemAudioMute(false);
+                } else if (v === 0) {
+                  noteLocalMuteChange();
+                  syncSystemAudioMute(true);
+                }
               }}
-              className="dvr-slider h-1 w-16 accent-sky-400"
+              className="dvr-slider volume-slider w-16"
               title="Önizleme Sesi"
             />
           </div>

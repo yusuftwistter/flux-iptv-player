@@ -6,6 +6,9 @@ on:
       - 'v*'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-tauri:
     strategy:
@@ -13,9 +16,9 @@ jobs:
       matrix:
         include:
           - platform: windows-latest
-            args: ''
+            args: '--bundles nsis,msi'
           - platform: ubuntu-22.04
-            args: ''
+            args: '--bundles deb,appimage,rpm'
 
     runs-on: ${{ matrix.platform }}
     steps:
@@ -39,25 +42,95 @@ jobs:
             librsvg2-dev \
             patchelf \
             libmpv-dev \
-            libssl-dev
+            libssl-dev \
+            rpm
+
+      - name: Download Windows libmpv
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: ./scripts/fetch-windows-libmpv.ps1
+
+      - name: Download Windows CPU llama runtime
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: ./scripts/fetch-llama-runtime.ps1
+
+      - name: Download Linux CPU llama runtime
+        if: matrix.platform == 'ubuntu-22.04'
+        run: bash scripts/fetch-llama-runtime.sh
 
       - name: Install Frontend Dependencies
         run: npm install
 
-      - name: Setup libmpv Native Wrapper
-        run: npx tauri-plugin-libmpv-api setup-lib || true
-
       - name: Run Rust Unit Tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
-      - name: Build Tauri Bundle (Windows NSIS/MSI & Linux AppImage/deb)
+      - name: Build Tauri Bundle (Windows NSIS/MSI & Linux deb/AppImage/rpm)
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: v__VERSION__
-          releaseName: 'FluxIPTV v__VERSION__'
-          releaseBody: 'Windows (.exe/.msi) ve Linux (.AppImage/.deb) sürümleri.'
-          releaseDraft: true
+          releaseName: 'Flux IPTV Player v__VERSION__'
+          releaseBody: |
+            Windows: NSIS `.exe` ve `.msi`
+            Ubuntu / Debian: `.deb`
+            Fedora / RPM: `.rpm`
+            Arch Linux: `.pkg.tar.zst`
+            Diğer Linux dağıtımları: `.AppImage`
+          releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+
+  build-arch:
+    needs: build-tauri
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install Arch build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel \
+            git \
+            curl \
+            file \
+            openssl \
+            gtk3 \
+            libayatana-appindicator \
+            librsvg \
+            webkit2gtk-4.1 \
+            mpv \
+            nodejs \
+            npm \
+            rust
+
+      - uses: actions/checkout@v4
+
+      - name: Download Linux CPU llama runtime
+        run: bash scripts/fetch-llama-runtime.sh
+
+      - name: Install Frontend Dependencies
+        run: npm install
+
+      - name: Build Linux release binary
+        run: |
+          npm run build
+          cargo build --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
+
+      - name: Create Arch package
+        run: |
+          id builder >/dev/null 2>&1 || useradd -m builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          chmod +x scripts/package-arch.sh
+          su builder -c 'bash scripts/package-arch.sh'
+
+      - name: Resolve release tag
+        id: tag
+        run: echo "name=v$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Arch package to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          files: release/flux-iptv-player-*.pkg.tar.*
+          fail_on_unmatched_files: true

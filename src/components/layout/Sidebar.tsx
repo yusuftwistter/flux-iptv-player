@@ -12,7 +12,10 @@ import {
   Tv2,
 } from 'lucide-react';
 import { useAppStore, type NavTab } from '@/store/useAppStore';
+import { SidebarUpdate } from '@/components/layout/SidebarUpdate';
 import logoImg from '@/assets/logo.png';
+
+const CONTENT_TABS = new Set<NavTab>(['live', 'epg', 'multiview', 'vod', 'series']);
 
 const NAV_ITEMS: { id: NavTab; label: string; icon: React.ReactNode }[] = [
   { id: 'home', label: 'Ana Sayfa', icon: <Home className="h-4 w-4" /> },
@@ -114,19 +117,23 @@ export const Sidebar: React.FC = () => {
       </div>
 
       {/* Main Navigation */}
-      <nav className="flex-1 space-y-1 px-3">
+      <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3">
         {NAV_ITEMS.map((item) => {
           const active = activeTab === item.id;
+          const locked = profiles.length === 0 && CONTENT_TABS.has(item.id);
           return (
             <button
               key={item.id}
+              disabled={locked}
+              title={locked ? 'Önce bir profil ekleyin' : item.label}
               onClick={() => {
+                if (locked) return;
                 if (item.id === 'live') {
                   setLiveOnlyCatchup(false);
                 }
                 setActiveTab(item.id);
               }}
-              className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition ${
+              className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
                 active
                   ? 'bg-gradient-to-r from-sky-500/20 to-indigo-500/10 text-sky-300 ring-1 ring-sky-500/30'
                   : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
@@ -138,6 +145,8 @@ export const Sidebar: React.FC = () => {
           );
         })}
       </nav>
+
+      <SidebarUpdate />
 
       {/* Footer Engine Status */}
       <div className="border-t border-slate-800/80 p-4">

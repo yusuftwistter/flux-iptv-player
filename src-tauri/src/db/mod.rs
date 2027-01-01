@@ -31,6 +31,50 @@ pub fn normalize_turkish(input: &str) -> String {
     out
 }
 
+fn vod_dedup_clause(category_scoped: bool) -> String {
+    let category = if category_scoped {
+        " AND v2.category_id = v.category_id"
+    } else {
+        ""
+    };
+    format!(
+        " AND v.id = (
+            SELECT v2.id FROM vod_items v2
+            WHERE v2.profile_id = v.profile_id
+              AND v2.name_norm = v.name_norm
+              AND IFNULL(v2.year, '') = IFNULL(v.year, '')
+              {category}
+            ORDER BY v2.is_favorite DESC,
+                     CASE WHEN IFNULL(v2.poster, '') = '' THEN 1 ELSE 0 END,
+                     CAST(COALESCE(v2.added_at, '0') AS INTEGER) DESC,
+                     v2.id ASC
+            LIMIT 1
+        )"
+    )
+}
+
+fn series_dedup_clause(outer: &str, category_scoped: bool) -> String {
+    let category = if category_scoped {
+        format!(" AND s2.category_id = {outer}.category_id")
+    } else {
+        String::new()
+    };
+    format!(
+        " AND {outer}.id = (
+            SELECT s2.id FROM series_items s2
+            WHERE s2.profile_id = {outer}.profile_id
+              AND s2.name_norm = {outer}.name_norm
+              AND IFNULL(s2.year, '') = IFNULL({outer}.year, '')
+              {category}
+            ORDER BY s2.is_favorite DESC,
+                     CASE WHEN IFNULL(s2.poster, '') = '' THEN 1 ELSE 0 END,
+                     CAST(COALESCE(s2.last_modified, '0') AS INTEGER) DESC,
+                     s2.id ASC
+            LIMIT 1
+        )"
+    )
+}
+
 pub struct Database {
     conn: Mutex<Connection>,
 }
@@ -242,6 +286,42 @@ impl Database {
             ",
         )
         .map_err(|_| "Veritabanı tabloları oluşturulamadı.".to_string())?;
+        Self::ensure_search_columns(&conn)?;
+        Ok(())
+    }
+
+    fn ensure_search_columns(conn: &rusqlite::Connection) -> Result<(), String> {
+        for table in ["channels", "vod_items", "series_items"] {
+            let mut stmt = conn
+                .prepare(&format!("PRAGMA table_info({table})"))
+                .map_err(|e| e.to_string())?;
+            let has_norm = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|e| e.to_string())?
+                .filter_map(Result::ok)
+                .any(|name| name == "name_norm");
+            if !has_norm {
+                conn.execute(
+                    &format!("ALTER TABLE {table} ADD COLUMN name_norm TEXT"),
+                    [],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            conn.execute(
+                &format!(
+                    "UPDATE {table} SET name_norm = tr_norm(name) WHERE name_norm IS NULL OR name_norm = ''"
+                ),
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                &format!(
+                    "CREATE INDEX IF NOT EXISTS idx_{table}_profile_name_norm ON {table}(profile_id, name_norm)"
+                ),
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
 
@@ -545,8 +625,8 @@ impl Database {
                     "INSERT INTO channels (
                         id, profile_id, stream_id, name, category_id, logo, stream_url,
                         epg_channel_id, tv_archive, tv_archive_duration, catchup_type,
-                        catchup_source, catchup_days, is_favorite, num
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                        catchup_source, catchup_days, is_favorite, num, name_norm
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 )
                 .map_err(|e| e.to_string())?;
             for ch in channels {
@@ -570,7 +650,8 @@ impl Database {
                     ch.catchup_source,
                     ch.catchup_days,
                     is_fav,
-                    ch.num
+                    ch.num,
+                    normalize_turkish(&ch.name)
                 ])
                 .map_err(|e| e.to_string())?;
             }
@@ -582,8 +663,8 @@ impl Database {
                     "INSERT INTO vod_items (
                         id, profile_id, stream_id, name, category_id, poster, stream_url,
                         container_ext, rating, year, plot, cast_members, director, genre,
-                        duration, added_at, is_favorite
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                        duration, added_at, is_favorite, name_norm
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 )
                 .map_err(|e| e.to_string())?;
             for v in vods {
@@ -609,7 +690,8 @@ impl Database {
                     v.genre,
                     v.duration,
                     v.added_at,
-                    is_fav
+                    is_fav,
+                    normalize_turkish(&v.name)
                 ])
                 .map_err(|e| e.to_string())?;
             }
@@ -620,8 +702,8 @@ impl Database {
                 .prepare(
                     "INSERT INTO series_items (
                         id, profile_id, series_id, name, category_id, poster, rating,
-                        year, plot, cast_members, director, genre, last_modified, is_favorite
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                        year, plot, cast_members, director, genre, last_modified, is_favorite, name_norm
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 )
                 .map_err(|e| e.to_string())?;
             for s in series {
@@ -644,7 +726,8 @@ impl Database {
                     s.director,
                     s.genre,
                     s.last_modified,
-                    is_fav
+                    is_fav,
+                    normalize_turkish(&s.name)
                 ])
                 .map_err(|e| e.to_string())?;
             }
@@ -752,7 +835,7 @@ impl Database {
             let trimmed = q.trim();
             if !trimmed.is_empty() {
                 bind_values.push(Box::new(format!("%{}%", normalize_turkish(trimmed))));
-                sql.push_str(&format!(" AND tr_norm(name) LIKE ?{}", bind_values.len()));
+                sql.push_str(&format!(" AND name_norm LIKE ?{}", bind_values.len()));
             }
         }
         if only_favorites {
@@ -1153,15 +1236,19 @@ impl Database {
             let trimmed = q.trim();
             if !trimmed.is_empty() {
                 bind_values.push(Box::new(format!("%{}%", normalize_turkish(trimmed))));
-                sql.push_str(&format!(" AND tr_norm(v.name) LIKE ?{}", bind_values.len()));
+                sql.push_str(&format!(" AND v.name_norm LIKE ?{}", bind_values.len()));
             }
         }
         if only_favorites {
             sql.push_str(" AND v.is_favorite = 1");
         }
+        let category_scoped = category_id
+            .map(|cat| !cat.is_empty() && cat != "ALL")
+            .unwrap_or(false);
+        sql.push_str(&vod_dedup_clause(category_scoped));
         let order_clause = match sort_by.unwrap_or("recent") {
-            "name_asc" => " ORDER BY tr_norm(v.name) ASC",
-            "name_desc" => " ORDER BY tr_norm(v.name) DESC",
+            "name_asc" => " ORDER BY v.name_norm ASC",
+            "name_desc" => " ORDER BY v.name_norm DESC",
             "rating_desc" => " ORDER BY CAST(COALESCE(v.rating, '0') AS REAL) DESC, v.name ASC",
             "year_desc" => " ORDER BY CAST(COALESCE(v.year, '0') AS INTEGER) DESC, v.name ASC",
             _ => " ORDER BY CAST(COALESCE(v.added_at, '0') AS INTEGER) DESC, v.name ASC",
@@ -1234,15 +1321,19 @@ impl Database {
             let trimmed = q.trim();
             if !trimmed.is_empty() {
                 bind_values.push(Box::new(format!("%{}%", normalize_turkish(trimmed))));
-                sql.push_str(&format!(" AND tr_norm(name) LIKE ?{}", bind_values.len()));
+                sql.push_str(&format!(" AND name_norm LIKE ?{}", bind_values.len()));
             }
         }
         if only_favorites {
             sql.push_str(" AND is_favorite = 1");
         }
+        let category_scoped = category_id
+            .map(|cat| !cat.is_empty() && cat != "ALL")
+            .unwrap_or(false);
+        sql.push_str(&series_dedup_clause("series_items", category_scoped));
         let order_clause = match sort_by.unwrap_or("recent") {
-            "name_asc" => " ORDER BY tr_norm(name) ASC",
-            "name_desc" => " ORDER BY tr_norm(name) DESC",
+            "name_asc" => " ORDER BY name_norm ASC",
+            "name_desc" => " ORDER BY name_norm DESC",
             "rating_desc" => " ORDER BY CAST(COALESCE(rating, '0') AS REAL) DESC, name ASC",
             "year_desc" => " ORDER BY CAST(SUBSTR(COALESCE(year, '0'), 1, 4) AS INTEGER) DESC, name ASC",
             _ => " ORDER BY CAST(COALESCE(last_modified, '0') AS INTEGER) DESC, name ASC",
@@ -1969,6 +2060,7 @@ impl Database {
                ON c.profile_id = v.profile_id AND c.kind = 'vod' AND c.category_id = v.category_id
              WHERE v.profile_id = ?1",
         );
+        sql.push_str(&vod_dedup_clause(false));
 
         let mut bind_values: Vec<rusqlite::types::Value> =
             vec![rusqlite::types::Value::Text(profile_id.to_string())];
@@ -1979,7 +2071,7 @@ impl Database {
                 let idx = bind_values.len() + 1;
                 bind_values.push(rusqlite::types::Value::Text(format!("%{}%", term)));
                 clauses.push(format!(
-                    "(tr_norm(v.name) LIKE ?{idx} OR tr_norm(COALESCE(v.genre, '')) LIKE ?{idx} \
+                    "(v.name_norm LIKE ?{idx} OR tr_norm(COALESCE(v.genre, '')) LIKE ?{idx} \
                       OR tr_norm(COALESCE(v.plot, '')) LIKE ?{idx} OR tr_norm(COALESCE(v.cast_members, '')) LIKE ?{idx} \
                       OR tr_norm(COALESCE(v.director, '')) LIKE ?{idx} OR tr_norm(COALESCE(c.name, '')) LIKE ?{idx})",
                     idx = idx
@@ -1991,7 +2083,7 @@ impl Database {
             // Prioritize direct title matches first across the entire catalog!
             let first_idx = 2;
             sql.push_str(&format!(
-                " ORDER BY CASE WHEN tr_norm(v.name) LIKE ?{} THEN 0 ELSE 1 END,
+                " ORDER BY CASE WHEN v.name_norm LIKE ?{} THEN 0 ELSE 1 END,
                            CASE WHEN CAST(COALESCE(NULLIF(v.rating, ''), '0') AS REAL) BETWEEN 1.0 AND 9.7
                                 THEN CAST(v.rating AS REAL) ELSE 0.0 END DESC,
                            CAST(COALESCE(NULLIF(v.year, ''), '0') AS INTEGER) DESC
@@ -2068,6 +2160,7 @@ impl Database {
                ON c.profile_id = s.profile_id AND c.kind = 'series' AND c.category_id = s.category_id
              WHERE s.profile_id = ?1",
         );
+        sql.push_str(&series_dedup_clause("s", false));
 
         let mut bind_values: Vec<rusqlite::types::Value> =
             vec![rusqlite::types::Value::Text(profile_id.to_string())];
@@ -2078,7 +2171,7 @@ impl Database {
                 let idx = bind_values.len() + 1;
                 bind_values.push(rusqlite::types::Value::Text(format!("%{}%", term)));
                 clauses.push(format!(
-                    "(tr_norm(s.name) LIKE ?{idx} OR tr_norm(COALESCE(s.genre, '')) LIKE ?{idx} \
+                    "(s.name_norm LIKE ?{idx} OR tr_norm(COALESCE(s.genre, '')) LIKE ?{idx} \
                       OR tr_norm(COALESCE(s.plot, '')) LIKE ?{idx} OR tr_norm(COALESCE(s.cast_members, '')) LIKE ?{idx} \
                       OR tr_norm(COALESCE(s.director, '')) LIKE ?{idx} OR tr_norm(COALESCE(c.name, '')) LIKE ?{idx})",
                     idx = idx
@@ -2089,7 +2182,7 @@ impl Database {
             sql.push(')');
             let first_idx = 2;
             sql.push_str(&format!(
-                " ORDER BY CASE WHEN tr_norm(s.name) LIKE ?{} THEN 0 ELSE 1 END,
+                " ORDER BY CASE WHEN s.name_norm LIKE ?{} THEN 0 ELSE 1 END,
                            CASE WHEN CAST(COALESCE(NULLIF(s.rating, ''), '0') AS REAL) BETWEEN 1.0 AND 9.7
                                 THEN CAST(s.rating AS REAL) ELSE 0.0 END DESC,
                            CAST(COALESCE(NULLIF(s.year, ''), '0') AS INTEGER) DESC

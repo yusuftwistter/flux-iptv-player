@@ -1,6 +1,10 @@
 @import "tailwindcss";
 
 @layer base {
+  html {
+    color-scheme: dark;
+  }
+
   html,
   body,
   #root {
@@ -8,10 +12,41 @@
     height: 100%;
     margin: 0;
     padding: 0;
+    overflow: hidden;
     background: transparent !important;
     color: #f1f5f9;
     font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
     user-select: none;
+  }
+
+  html.player-cursor-hidden,
+  html.player-cursor-hidden * {
+    cursor: none !important;
+  }
+
+  /* Native Linux/WebKitGTK form popups ignore Tailwind bg-* and render light. */
+  select,
+  option,
+  optgroup {
+    background-color: #020617;
+    color: #f1f5f9;
+  }
+
+  option:checked,
+  option:hover {
+    background-color: #0ea5e9;
+    color: #020617;
+  }
+
+  input[type='date'],
+  input[type='time'],
+  input[type='datetime-local'],
+  input[type='month'],
+  input[type='week'],
+  input[type='number'] {
+    color-scheme: dark;
+    background-color: #020617;
+    color: #f1f5f9;
   }
 
   /* Custom sleek scrollbars */
@@ -34,6 +69,9 @@
 /* ─── Theme System (AI Aurora / Midnight / OLED / Cinema) ─── */
 .app-shell {
   position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   background-color: #060911;
   transition: background-color 0.25s ease;
 }
@@ -45,6 +83,9 @@
 
 .app-main {
   position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   background: transparent;
 }
 
@@ -170,4 +211,26 @@ input[type='range'].dvr-slider::-webkit-slider-thumb {
 
 input[type='range'].dvr-slider:hover::-webkit-slider-thumb {
   transform: scale(1.22);
+}
+
+/* Volume sliders need a visible track. The shared range style hides it. */
+input[type='range'].dvr-slider.volume-slider {
+  height: 16px;
+  background: transparent;
+}
+
+input[type='range'].dvr-slider.volume-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    #38bdf8 0%,
+    #38bdf8 var(--dvr-fill, 0%),
+    rgba(255, 255, 255, 0.28) var(--dvr-fill, 0%),
+    rgba(255, 255, 255, 0.28) 100%
+  );
+}
+
+input[type='range'].dvr-slider.volume-slider::-webkit-slider-thumb {
+  margin-top: -5px;
 }

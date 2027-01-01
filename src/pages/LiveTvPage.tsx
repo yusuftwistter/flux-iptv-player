@@ -15,6 +15,7 @@ import { useAppStore } from '@/store/useAppStore';
 import { computeEpgProgress, formatClock, formatDayLabel } from '@/utils/format';
 import { isCategoryLocked } from '@/utils/parental';
 import { ChannelPreviewPlayer } from '@/components/live/ChannelPreviewPlayer';
+import { useWindowHidden } from '@/hooks/useWindowHidden';
 import type { Category, EpgProgram } from '@/types/iptv';
 
 export const LiveTvPage: React.FC = () => {
@@ -46,6 +47,7 @@ export const LiveTvPage: React.FC = () => {
     unlockParentalPin,
     isPlayerOpen,
   } = useAppStore();
+  const windowHidden = useWindowHidden();
 
   const [selectedDay, setSelectedDay] = useState<string>('ALL');
   const [visibleCount, setVisibleCount] = useState<number>(120);
@@ -172,10 +174,10 @@ export const LiveTvPage: React.FC = () => {
       </div>
 
       {/* Column 2: Channels List */}
-      <div className="flex flex-1 flex-col overflow-hidden border-r border-slate-800/80">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden border-r border-slate-800/80">
         {/* Search & Filter Bar */}
         <div className="flex flex-wrap items-center gap-2 border-b border-slate-800/80 bg-[#0b101b] p-3">
-          <div className="relative flex-1 min-w-[200px]">
+          <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
             <input
               type="text"
@@ -397,7 +399,7 @@ export const LiveTvPage: React.FC = () => {
               <div className="mb-3">
                 <ChannelPreviewPlayer
                   channel={selectedChannelForEpg}
-                  suspended={isPlayerOpen}
+                  suspended={isPlayerOpen || windowHidden}
                   onExpandFull={(ch) => void playLiveChannel(ch)}
                 />
               </div>

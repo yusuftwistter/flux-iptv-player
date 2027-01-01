@@ -4,6 +4,7 @@ import type {
   AiDailyHighlights,
   AiMediaInsight,
   AiTestResult,
+  LocalLlmStatus,
   AppSettings,
   CatchupRequest,
   CatchupResolved,
@@ -21,6 +22,7 @@ import type {
   SeriesDetail,
   SeriesItem,
   SortOrder,
+  UpdateCheckResult,
   UpdateProfileInput,
   VodDetail,
   VodItem,
@@ -164,6 +166,8 @@ export const api = {
   mpvSetProperty: (name: string, value: string) =>
     call<void>('mpv_set_property', { name, value }),
   mpvStop: () => call<void>('mpv_stop'),
+  appAudioMuted: () => call<boolean | null>('app_audio_muted'),
+  setAppAudioMuted: (muted: boolean) => call<void>('set_app_audio_muted', { muted }),
   mpvGetState: (includeDetails = false) =>
     call<{
       initialized: boolean;
@@ -245,6 +249,8 @@ export const api = {
       model: params.model,
       baseUrl: params.baseUrl ?? null,
     }),
+  localLlmStatus: () => call<LocalLlmStatus>('local_llm_status'),
+  localLlmPrepare: () => call<LocalLlmStatus>('local_llm_prepare'),
   aiAssistantQuery: (profileId: string, query: string) =>
     call<AiAssistantResponse>('ai_assistant_query', { profileId, query }),
   aiEnrichMedia: (params: {
@@ -274,4 +280,9 @@ export const api = {
   aiDailyHighlights: (profileId: string, forceRefresh = false) =>
     call<AiDailyHighlights>('ai_daily_highlights', { profileId, forceRefresh }),
   aiClearCache: () => call<void>('ai_clear_cache'),
+
+  checkForUpdate: () => call<UpdateCheckResult>('check_for_update'),
+  installUpdate: () => call<void>('install_update'),
+  trailerEmbedSrc: (videoId: string) =>
+    call<string>('trailer_embed_src', { videoId }),
 };

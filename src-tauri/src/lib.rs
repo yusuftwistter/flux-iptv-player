@@ -5,7 +5,10 @@ pub mod db;
 pub mod models;
 pub mod mpv;
 pub mod parsers;
+pub mod system_audio;
+pub mod updater;
 pub mod xtream;
+pub mod youtube_embed;
 
 use commands::AppState;
 use db::Database;
@@ -127,6 +130,35 @@ pub fn run() {
                 db: Arc::new(database),
                 mpv: Arc::new(MpvController::new()),
             });
+            let mut llm_dirs = Vec::new();
+            if let Ok(resource_dir) = app.path().resource_dir() {
+                llm_dirs.push(resource_dir.join("lib").join("llama"));
+                llm_dirs.push(resource_dir.join("llama"));
+                llm_dirs.push(resource_dir);
+            }
+            ai::local_llm::init(data_dir.clone(), llm_dirs);
+            if let Some(icon) = app.default_window_icon().cloned() {
+                for window in app.webview_windows().values() {
+                    let _ = window.set_icon(icon.clone());
+                }
+            }
+            if let Some(window) = app.get_webview_window("main") {
+                const MIN_WIDTH: f64 = 1280.0;
+                const MIN_HEIGHT: f64 = 760.0;
+                let _ = window.set_min_size(Some(tauri::LogicalSize::new(MIN_WIDTH, MIN_HEIGHT)));
+                if let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) {
+                    let width = size.width as f64 / scale;
+                    let height = size.height as f64 / scale;
+                    if width < MIN_WIDTH || height < MIN_HEIGHT {
+                        let _ = window.set_size(tauri::LogicalSize::new(
+                            width.max(MIN_WIDTH),
+                            height.max(MIN_HEIGHT),
+                        ));
+                    }
+                }
+            }
+            #[cfg(target_os = "linux")]
+            youtube_embed::start_linux_embed_server();
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -169,10 +201,17 @@ pub fn run() {
             commands::save_settings,
             commands::create_demo_profile,
             commands::ai_test_connection,
+            commands::local_llm_status,
+            commands::local_llm_prepare,
             commands::ai_assistant_query,
             commands::ai_enrich_media,
             commands::ai_daily_highlights,
             commands::ai_clear_cache,
+            updater::check_for_update,
+            updater::install_update,
+            system_audio::app_audio_muted,
+            system_audio::set_app_audio_muted,
+            youtube_embed::trailer_embed_src,
         ])
         .run(tauri::generate_context!())
         .expect("FluxIPTV başlatılamadı");

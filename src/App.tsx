@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { VideoPlayerOverlay } from '@/components/player/VideoPlayerOverlay';
 import { AiCommandPalette } from '@/components/ai/AiCommandPalette';
@@ -10,11 +10,14 @@ import { VodPage } from '@/pages/VodPage';
 import { SeriesPage } from '@/pages/SeriesPage';
 import { ProfilesPage } from '@/pages/ProfilesPage';
 import { SettingsPage } from '@/pages/SettingsPage';
+import { useWindowHidden } from '@/hooks/useWindowHidden';
+import { playerEngine } from '@/player/engine';
 import { useAppStore } from '@/store/useAppStore';
 
 export const App: React.FC = () => {
   const {
     activeTab,
+    profiles,
     isPlayerOpen,
     settings,
     isAiPaletteOpen,
@@ -23,10 +26,29 @@ export const App: React.FC = () => {
     toast,
     clearToast,
   } = useAppStore();
+  const windowHidden = useWindowHidden();
+  const resumeAfterHideRef = useRef(false);
 
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // Taskbar minimize/hide must stop playback. The window can disappear while the app still thinks it is open.
+  useEffect(() => {
+    const state = useAppStore.getState();
+    if (windowHidden) {
+      if (state.isPlayerOpen && !state.player.paused) {
+        resumeAfterHideRef.current = true;
+        void playerEngine.setPaused(true);
+      }
+      return;
+    }
+    if (!resumeAfterHideRef.current) return;
+    resumeAfterHideRef.current = false;
+    if (useAppStore.getState().isPlayerOpen) {
+      void playerEngine.setPaused(false);
+    }
+  }, [windowHidden]);
 
   // Apply selected theme attribute to document root
   useEffect(() => {
@@ -52,15 +74,18 @@ export const App: React.FC = () => {
     <div className="relative h-screen w-screen overflow-hidden bg-transparent">
       {/* Main Application Chrome — hidden completely when fullscreen/active transparent libmpv stage is open */}
       {!isPlayerOpen && (
-        <div className="app-shell flex h-full w-full text-slate-100">
+        <div className="app-shell flex h-full w-full min-h-0 min-w-0 overflow-hidden text-slate-100">
           <Sidebar />
-          <main className="app-main flex-1 overflow-hidden">
-            {activeTab === 'home' && <HomePage />}
-            {activeTab === 'live' && <LiveTvPage />}
-            {activeTab === 'epg' && <EpgGridPage />}
-            {activeTab === 'multiview' && <MultiViewPage />}
-            {activeTab === 'vod' && <VodPage />}
-            {activeTab === 'series' && <SeriesPage />}
+          <main className="app-main min-h-0 min-w-0 flex-1 overflow-hidden">
+            {(activeTab === 'home' ||
+              (profiles.length === 0 &&
+                activeTab !== 'profiles' &&
+                activeTab !== 'settings')) && <HomePage />}
+            {profiles.length > 0 && activeTab === 'live' && <LiveTvPage />}
+            {profiles.length > 0 && activeTab === 'epg' && <EpgGridPage />}
+            {profiles.length > 0 && activeTab === 'multiview' && <MultiViewPage />}
+            {profiles.length > 0 && activeTab === 'vod' && <VodPage />}
+            {profiles.length > 0 && activeTab === 'series' && <SeriesPage />}
             {activeTab === 'profiles' && <ProfilesPage />}
             {activeTab === 'settings' && <SettingsPage />}
           </main>

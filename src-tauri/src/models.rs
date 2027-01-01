@@ -285,6 +285,9 @@ pub struct CatchupRequest {
     pub end_ts: i64,
     /// Optional seek offset within the program (seconds)
     pub seek_offset_sec: Option<i64>,
+    /// Clock seeks must start at the requested second, without the program pre-roll.
+    #[serde(default)]
+    pub exact_start: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

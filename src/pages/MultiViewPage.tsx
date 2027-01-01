@@ -12,6 +12,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import { useWindowHidden } from '@/hooks/useWindowHidden';
 import { api } from '@/services/api';
 import { useAppStore } from '@/store/useAppStore';
 import type { Channel } from '@/types/iptv';
@@ -28,6 +29,7 @@ const MultiViewTile: React.FC<{
   slotIndex: number;
   channel: Channel | null;
   isAudioActive: boolean;
+  suspended: boolean;
   onSelectAudio: () => void;
   onPickChannel: () => void;
   onRemove: () => void;
@@ -36,6 +38,7 @@ const MultiViewTile: React.FC<{
   slotIndex,
   channel,
   isAudioActive,
+  suspended,
   onSelectAudio,
   onPickChannel,
   onRemove,
@@ -46,7 +49,10 @@ const MultiViewTile: React.FC<{
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !channel) return;
+    if (!video || !channel || suspended) {
+      video?.pause();
+      return;
+    }
     setError(null);
 
     const hlsUrl = toHlsUrl(channel.streamUrl);
@@ -76,7 +82,7 @@ const MultiViewTile: React.FC<{
       video.removeAttribute('src');
       video.load();
     };
-  }, [channel]);
+  }, [channel, suspended]);
 
   useEffect(() => {
     if (videoRef.current) {
@@ -185,6 +191,7 @@ export const MultiViewPage: React.FC = () => {
     setMultiViewAudioSlot,
     clearMultiViewSlots,
   } = useAppStore();
+  const windowHidden = useWindowHidden();
 
   const [pickingSlot, setPickingSlot] = useState<number | null>(null);
   const [search, setSearch] = useState('');
@@ -286,6 +293,7 @@ export const MultiViewPage: React.FC = () => {
             slotIndex={idx}
             channel={multiViewSlots[idx]}
             isAudioActive={multiViewAudioSlot === idx}
+            suspended={windowHidden}
             onSelectAudio={() => setMultiViewAudioSlot(idx)}
             onPickChannel={() => setPickingSlot(idx)}
             onRemove={() => setMultiViewSlot(idx, null)}

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
@@ -34,6 +34,7 @@ import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
 import { useAppStore } from '@/store/useAppStore';
 import { playerEngine } from '@/player/engine';
 import { isTauriRuntime } from '@/services/api';
+import { syncSystemAudioMute, useSystemAudioMute } from '@/hooks/useSystemAudioMute';
 import {
   computeEpgProgress,
   formatClock,
@@ -61,6 +62,8 @@ export const VideoPlayerOverlay: React.FC = () => {
     setShowEpgDrawerInPlayer,
     channelEpg,
     closePlayer,
+    setPlayerVolume,
+    setPlayerMuted,
     playLiveChannel,
     playPreviousChannel,
     zapChannel,
@@ -73,6 +76,8 @@ export const VideoPlayerOverlay: React.FC = () => {
     showToast,
   } = useAppStore();
 
+  const { systemMuted, noteLocalMuteChange } = useSystemAudioMute();
+  const systemMuteBaselineRef = useRef<boolean | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const numTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -87,6 +92,7 @@ export const VideoPlayerOverlay: React.FC = () => {
   const [showStats, setShowStats] = useState(false);
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [scrubValue, setScrubValue] = useState(0);
+  const [timelineHoverRatio, setTimelineHoverRatio] = useState<number | null>(null);
   const [nowTs, setNowTs] = useState(() => Math.floor(Date.now() / 1000));
 
   // Number-key direct channel jump OSD (e.g. typing "12")
@@ -113,9 +119,32 @@ export const VideoPlayerOverlay: React.FC = () => {
     return () => clearInterval(t);
   }, [isPlayerOpen]);
 
+  // Preview mute stays in the preview. Opening the player starts with its own sound.
   useEffect(() => {
-    playerEngine.attachVideoElement(videoRef.current);
-  }, [isPlayerOpen]);
+    if (!isPlayerOpen) {
+      systemMuteBaselineRef.current = null;
+      return;
+    }
+    noteLocalMuteChange();
+    void setPlayerMuted(false).then(() => syncSystemAudioMute(false));
+  }, [isPlayerOpen, noteLocalMuteChange, setPlayerMuted]);
+
+  // The taskbar speaker badge mutes the process stream. Mirror only later badge changes.
+  useEffect(() => {
+    if (!isPlayerOpen || systemMuted === null) return;
+    if (systemMuteBaselineRef.current === null) {
+      systemMuteBaselineRef.current = systemMuted;
+      return;
+    }
+    if (systemMuteBaselineRef.current === systemMuted) return;
+    systemMuteBaselineRef.current = systemMuted;
+    void setPlayerMuted(systemMuted);
+  }, [isPlayerOpen, systemMuted, setPlayerMuted]);
+
+  const setVideoRef = useCallback((el: HTMLVideoElement | null) => {
+    videoRef.current = el;
+    playerEngine.attachVideoElement(el);
+  }, []);
 
   // Reset per-media states on stream change
   useEffect(() => {
@@ -224,6 +253,7 @@ export const VideoPlayerOverlay: React.FC = () => {
         !showClockPicker &&
         !showEpgDrawerInPlayer &&
         !showChannelDrawer &&
+        !isScrubbing &&
         !player.paused
       ) {
         setHudVisible(false);
@@ -247,9 +277,26 @@ export const VideoPlayerOverlay: React.FC = () => {
     showChannelDrawer,
   ]);
 
+  useEffect(() => {
+    const hideCursor = isPlayerOpen && !hudVisible;
+    document.documentElement.classList.toggle('player-cursor-hidden', hideCursor);
+    document.body.classList.toggle('player-cursor-hidden', hideCursor);
+    return () => {
+      document.documentElement.classList.remove('player-cursor-hidden');
+      document.body.classList.remove('player-cursor-hidden');
+    };
+  }, [isPlayerOpen, hudVisible]);
+
   const jumpByClockDelta = async (deltaSec: number) => {
     if (!activeMedia?.channel || !hasTimeshift) return;
     await playTimeshiftAtClock(activeMedia.channel, currentWatchClockTs + deltaSec);
+  };
+
+  const restoreNormalWindow = async (win: ReturnType<typeof getCurrentWindow>) => {
+    await win.setAlwaysOnTop(false);
+    await win.setMinSize(new LogicalSize(1280, 760));
+    const prev = prevWinSizeRef.current ?? { w: 1440, h: 860 };
+    await win.setSize(new LogicalSize(Math.max(1280, prev.w), Math.max(760, prev.h)));
   };
 
   const toggleMiniPlayer = async () => {
@@ -261,17 +308,17 @@ export const VideoPlayerOverlay: React.FC = () => {
           await win.setFullscreen(false);
           setIsFullscreen(false);
         }
-        const sz = await win.innerSize();
-        prevWinSizeRef.current = { w: sz.width, h: sz.height };
+        const [sz, scale] = await Promise.all([win.innerSize(), win.scaleFactor()]);
+        prevWinSizeRef.current = { w: sz.width / scale, h: sz.height / scale };
+        // Normal kullanımda pencere 1280x760 altına inemez; mini oynatıcı bundan küçük.
+        await win.setMinSize(new LogicalSize(320, 180));
         await win.setAlwaysOnTop(true);
         await win.setSize(new LogicalSize(480, 270));
         setIsMiniPlayer(true);
         setShowChannelDrawer(false);
         setShowEpgDrawerInPlayer(false);
       } else {
-        await win.setAlwaysOnTop(false);
-        const prev = prevWinSizeRef.current ?? { w: 1360, h: 840 };
-        await win.setSize(new LogicalSize(Math.max(1024, prev.w), Math.max(640, prev.h)));
+        await restoreNormalWindow(win);
         setIsMiniPlayer(false);
       }
     } catch {
@@ -282,10 +329,7 @@ export const VideoPlayerOverlay: React.FC = () => {
   const handleClose = async () => {
     if (isMiniPlayer && isTauriRuntime()) {
       try {
-        const win = getCurrentWindow();
-        await win.setAlwaysOnTop(false);
-        const prev = prevWinSizeRef.current ?? { w: 1360, h: 840 };
-        await win.setSize(new LogicalSize(Math.max(1024, prev.w), Math.max(640, prev.h)));
+        await restoreNormalWindow(getCurrentWindow());
       } catch {
         // Ignore
       }
@@ -355,7 +399,7 @@ export const VideoPlayerOverlay: React.FC = () => {
           if (isVodOrEpisode) {
             void playerEngine.seekRelative(e.shiftKey ? -60 : -10);
           } else if (hasTimeshift) {
-            void jumpByClockDelta(e.shiftKey ? -300 : -60);
+            void jumpByClockDelta(e.shiftKey ? -60 : -10);
           }
           break;
         case 'ArrowRight':
@@ -363,20 +407,21 @@ export const VideoPlayerOverlay: React.FC = () => {
           if (isVodOrEpisode) {
             void playerEngine.seekRelative(e.shiftKey ? 60 : 10);
           } else if (hasTimeshift && isTimeshiftReplay) {
-            void jumpByClockDelta(e.shiftKey ? 300 : 60);
+            void jumpByClockDelta(e.shiftKey ? 60 : 10);
           }
           break;
         case 'ArrowUp':
           e.preventDefault();
-          void playerEngine.setVolume(player.volume + 5);
+          void setPlayerVolume(player.volume + 5);
           break;
         case 'ArrowDown':
           e.preventDefault();
-          void playerEngine.setVolume(player.volume - 5);
+          void setPlayerVolume(player.volume - 5);
           break;
         case 'm':
         case 'M':
-          void playerEngine.setMuted(!player.muted);
+          noteLocalMuteChange();
+          void setPlayerMuted(!player.muted);
           break;
         case 'f':
         case 'F':
@@ -415,6 +460,8 @@ export const VideoPlayerOverlay: React.FC = () => {
     player.paused,
     player.volume,
     player.muted,
+    setPlayerVolume,
+    setPlayerMuted,
     isFullscreen,
     showEpgDrawerInPlayer,
     showChannelDrawer,
@@ -516,7 +563,9 @@ export const VideoPlayerOverlay: React.FC = () => {
           max: Math.max(max, min + 60),
           current,
           leftText: formatClock(min),
-          centerText: `${formatClockWithSeconds(current)} • ${activeMedia.catchupProgram.title}`,
+          centerText: isScrubbing
+            ? `Seçilen Saat: ${formatClockWithSeconds(current)} • ${activeMedia.catchupProgram.title}`
+            : `${formatClockWithSeconds(current)} • ${activeMedia.catchupProgram.title}`,
           rightText: formatClock(max),
         };
       }
@@ -534,7 +583,7 @@ export const VideoPlayerOverlay: React.FC = () => {
         current,
         leftText: `${formatDayLabel(min)} ${formatClock(min)}`,
         centerText: isScrubbing
-          ? `Seçilen Saat: ${formatClock(current)}`
+          ? `Seçilen Saat: ${formatClockWithSeconds(current)}`
           : isTimeshiftReplay
             ? `İzlenen Saat: ${formatClockWithSeconds(current)}`
             : `Canlı Saat: ${formatClockWithSeconds(nowTs)}`,
@@ -602,12 +651,12 @@ export const VideoPlayerOverlay: React.FC = () => {
     <div
       className={`fixed inset-0 z-50 flex flex-col justify-between overflow-hidden ${
         isWebEngine || !hasVideoFrame ? 'bg-[#05070c]' : 'mpv-transparent-stage'
-      }`}
+      } ${!hudVisible ? 'cursor-none' : ''}`}
       onMouseMove={bumpHud}
       onDoubleClick={() => void toggleFullscreen()}
     >
       <video
-        ref={videoRef}
+        ref={setVideoRef}
         className={`absolute inset-0 h-full w-full object-contain transition-opacity ${
           isWebEngine ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
@@ -1202,7 +1251,45 @@ export const VideoPlayerOverlay: React.FC = () => {
               </span>
             </div>
 
-            <div className="relative flex h-5 items-center">
+            <div
+              className="relative flex h-5 items-center"
+              onMouseMove={(event) => {
+                const rect = event.currentTarget.getBoundingClientRect();
+                const ratio = (event.clientX - rect.left) / Math.max(1, rect.width);
+                setTimelineHoverRatio(Math.min(1, Math.max(0, ratio)));
+                bumpHud();
+              }}
+              onMouseLeave={() => setTimelineHoverRatio(null)}
+            >
+              {(timelineHoverRatio !== null || isScrubbing) && (
+                <div
+                  className="pointer-events-none absolute -top-8 z-10 -translate-x-1/2 rounded-md bg-slate-950/95 px-2 py-1 font-mono text-[11px] font-semibold text-emerald-300 ring-1 ring-emerald-400/40"
+                  style={{
+                    left: `${
+                      (timelineHoverRatio ??
+                        (timeline.current - timeline.min) / Math.max(1, timeline.max - timeline.min)) * 100
+                    }%`,
+                  }}
+                >
+                  {(() => {
+                    const ratio =
+                      timelineHoverRatio ??
+                      (timeline.current - timeline.min) / Math.max(1, timeline.max - timeline.min);
+                    const raw = timeline.min + ratio * (timeline.max - timeline.min);
+                    const value =
+                      timeline.kind === 'clock' ? Math.round(raw / 5) * 5 : raw;
+                    return timeline.kind === 'clock'
+                      ? formatClockWithSeconds(value)
+                      : formatDuration(value);
+                  })()}
+                </div>
+              )}
+              {timelineHoverRatio !== null && (
+                <div
+                  className="pointer-events-none absolute top-1/2 z-[1] h-3 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/80"
+                  style={{ left: `${timelineHoverRatio * 100}%` }}
+                />
+              )}
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
                 <div
                   className={`h-full rounded-full transition-all ${
@@ -1228,11 +1315,12 @@ export const VideoPlayerOverlay: React.FC = () => {
                 className="dvr-slider absolute inset-0 w-full"
                 min={timeline.min}
                 max={timeline.max}
-                step={timeline.kind === 'clock' ? 30 : 1}
+                step={timeline.kind === 'clock' ? 5 : 1}
                 value={Math.min(timeline.max, Math.max(timeline.min, timeline.current))}
                 onChange={(e) => {
                   setIsScrubbing(true);
                   setScrubValue(Number(e.target.value));
+                  bumpHud();
                 }}
                 onMouseUp={(e) =>
                   void handleTimelineCommit(Number((e.target as HTMLInputElement).value))
@@ -1391,7 +1479,10 @@ export const VideoPlayerOverlay: React.FC = () => {
 
             <div className="ml-2 flex items-center gap-2 rounded-xl bg-white/5 px-3 py-1.5">
               <button
-                onClick={() => void playerEngine.setMuted(!player.muted)}
+                onClick={() => {
+                  noteLocalMuteChange();
+                  void setPlayerMuted(!player.muted);
+                }}
                 className="text-slate-200 hover:text-white"
               >
                 {player.muted || player.volume === 0 ? (
@@ -1405,8 +1496,16 @@ export const VideoPlayerOverlay: React.FC = () => {
                 min={0}
                 max={130}
                 value={player.muted ? 0 : player.volume}
-                onChange={(e) => void playerEngine.setVolume(Number(e.target.value))}
-                className="dvr-slider h-1 w-20 rounded-full bg-white/20"
+                style={{
+                  ['--dvr-fill' as string]: `${Math.round(
+                    ((player.muted ? 0 : player.volume) / 130) * 100,
+                  )}%`,
+                }}
+                onChange={(e) => {
+                  noteLocalMuteChange();
+                  void setPlayerVolume(Number(e.target.value));
+                }}
+                className="dvr-slider volume-slider w-20"
               />
               {!isMiniPlayer && (
                 <span className="w-8 font-mono text-[11px] text-slate-300">

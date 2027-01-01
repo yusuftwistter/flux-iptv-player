@@ -30,7 +30,7 @@
 
 ### Oynatma Motoru & Yayın Desteği
 - **Doğrudan Rust FFI `libmpv` GPU Motoru:** Windows'ta `D3D11VA / NVDEC`, Linux'ta `VA-API / NVDEC` donanım hızlandırmalı oynatma. RAW MPEG-TS (`.ts`), HLS (`.m3u8`), HEVC (H.265), AV1, AC3/EAC3 çoklu ses (otomatik Türkçe/İngilizce önceliği + stereo downmix) ve gömülü/harici altyazı desteği.
-- **Tek Dosya Taşınabilir Windows `.exe`:** `libmpv-2.dll` derleme sırasında `.exe` içine gömülür; ekstra klasör veya kurulum gerektirmeden tek dosya olarak çalışır.
+- **Windows Kurulumu:** `libmpv-2.dll` derleme sırasında uygulamaya gömülür. Yayınlanan dosyalar NSIS `.exe` ve `.msi` kurulum paketleridir.
 - **Otomatik Yeniden Bağlanma & Hızlı Kanal Geçişi:** Canlı yayın kopmalarında otomatik toparlanma; oynatıcı içi hızlı kanal çekmecesi (`C`), zapping (`PageUp/Down`), kanal numarası (`0-9`) ve önceki kanala dönüş (`Backspace`).
 - **Canlı DVR Kayıt & Mini Oynatıcı (PiP):** İzlediğiniz canlı yayını tek tıkla (`● Kaydet`) diske kaydetme ve her zaman üstte kalan Mini Player modu.
 
@@ -52,7 +52,8 @@
 - **`Ctrl+K` AI Akıllı Asistan ("Ne İzlesem?"):** Tüm kataloğunuzdaki canlı kanallar, aktif EPG yayınları, filmler ve diziler üzerinden gerçek (uydurma olmayan) öneriler ve doğal Türkçe komutlar (*"2024 sonrası 7.5+ puanlı gerilim filmi öner"*, *"Şu an hangi spor kanallarında maç var?"*, *"Sesi 60 yap"*).
 - **AI Film/Dizi Analizi & Benzer Yapımlar:** Mevcut açıklamayı tekrar etmeden süre/tempo analizi, Vikipedi arka plan bilgisi, ruh hali etiketleri ve kataloğunuzdaki aynı oyuncu/yönetmen/türden tıklanabilir benzer yapımlar.
 - **AI Günün Seçkisi:** Ana Sayfa'da izleme geçmişi, aktif canlı yayınlar ve yüksek puanlı içeriklerden 5'li karma öneri küratörü.
-- **Esnek AI Altyapısı:** Anahtarsız **Yerel Akıllı Motor** ile kutudan çıktığı gibi çalışır; Ayarlar'dan **Google Gemini**, **Ollama (Yerel/İnternetsiz)**, **OpenAI** veya **OpenRouter** bağlanabilir.
+- **Esnek AI Altyapısı:** Anahtarsız **Yerel Akıllı Motor** ile kutudan çıktığı gibi çalışır. İstenirse küçük bir yerel dil modeli indirilebilir; Ayarlar'dan **Google Gemini**, **Ollama**, **OpenAI** veya **OpenRouter** da bağlanabilir.
+- **Güncelleme Denetimi:** Sol menüden GitHub sürümleri kontrol edilir; kurulum kullanıcı onayından sonra başlar.
 - **4 Modern Tema + Dinamik Ortam Işığı:** `AI Aurora` (cam derinliği ve mavi-mor geçiş), `Klasik Gece`, `OLED Siyah` ve `Sinema Amber`.
 
 ### Gizlilik, Yönetim & Yedekleme
@@ -95,6 +96,29 @@
     </td>
   </tr>
 </table>
+
+---
+
+## İndirme ve Kurulum
+
+Güncel kurulum dosyaları [GitHub Releases](https://github.com/yusuftwistter/flux-iptv-player/releases/latest) sayfasındadır. Uygulama içinden de sol menüdeki güncelleme kartı yeni sürümü denetler.
+
+| Sistem | Dosya | Kurulum |
+| :--- | :--- | :--- |
+| Windows | `Flux IPTV Player_…_x64-setup.exe` | Kurulum sihirbazını çalıştırın. |
+| Windows | `Flux IPTV Player_…_x64_en-US.msi` | MSI paketini çalıştırın. |
+| Ubuntu / Debian | `Flux IPTV Player_…_amd64.deb` | `sudo apt install ./Flux\ IPTV\ Player_*_amd64.deb` |
+| Fedora / RPM | `Flux IPTV Player_…_x86_64.rpm` | `sudo rpm -i Flux\ IPTV\ Player_*_x86_64.rpm` |
+| Arch Linux | `flux-iptv-player-…-x86_64.pkg.tar.zst` | `sudo pacman -U flux-iptv-player-*.pkg.tar.zst` |
+| Diğer Linux | `Flux IPTV Player_…_amd64.AppImage` | `chmod +x` verip çalıştırın. |
+
+Linux paketleri sistemdeki `libmpv` ve WebKitGTK 4.1 paketlerini kullanır. Debian / Ubuntu için:
+
+```bash
+sudo apt install -y libmpv2 libwebkit2gtk-4.1-0
+```
+
+Windows kurulumunda `libmpv` uygulama içine gömülüdür; ayrıca DLL kopyalamanız gerekmez.
 
 ---
 
@@ -181,5 +205,5 @@ cargo build --release --features custom-protocol --manifest-path src-tauri/Cargo
 ---
 
 <div align="center">
-  <sub><strong>Flux IPTV Player</strong> — Bağımsız Açık Kaynak Masaüstü Medya Oynatıcı (İçerik / Yayın Sağlamaz)</sub>
+  <sub><strong>Flux IPTV Player</strong> — GPL-3.0 lisanslı bağımsız masaüstü medya oynatıcı (İçerik / Yayın Sağlamaz)</sub>
 </div>

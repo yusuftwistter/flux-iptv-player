@@ -28,6 +28,11 @@ fn main() {
         println!("cargo:rerun-if-changed=icons/32x32.png");
         println!("cargo:rerun-if-changed=icons/128x128.png");
         println!("cargo:rerun-if-changed=icons/128x128@2x.png");
+        if !mpv_src.exists() {
+            panic!(
+                "Windows build requires src-tauri/lib/libmpv-2.dll (download mpv-dev and copy the DLL)"
+            );
+        }
         compress_asset(&mpv_src, &out_dir.join("libmpv-2.dll.gz"));
     }
 

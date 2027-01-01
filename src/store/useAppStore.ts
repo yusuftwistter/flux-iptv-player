@@ -237,14 +237,33 @@ interface AppStore {
   setIsFullscreen: (fs: boolean) => void;
   persistCurrentProgress: () => Promise<void>;
   saveSettings: (next: AppSettings) => Promise<void>;
+  setPlayerVolume: (volume: number) => Promise<void>;
+  setPlayerMuted: (muted: boolean) => Promise<void>;
 }
 
 let progressTimer: ReturnType<typeof setInterval> | null = null;
 let engineUnsub: (() => void) | null = null;
+let volumeSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function minuteAlignedCatchup(protocol: string, startTs: number, offsetMinutes: number) {
+  if (protocol !== 'xtream' && protocol !== 'xc') {
+    return { streamStart: startTs, seekSec: 0 };
+  }
+  const adjusted = startTs + offsetMinutes * 60;
+  const streamStart = adjusted - (adjusted % 60) - offsetMinutes * 60;
+  return { streamStart, seekSec: Math.max(0, Math.round(startTs - streamStart)) };
+}
 
 export const useAppStore = create<AppStore>((set, get) => ({
   activeTab: 'live',
-  setActiveTab: (tab) => set({ activeTab: tab }),
+  setActiveTab: (tab) => {
+    const contentTabs: NavTab[] = ['live', 'epg', 'multiview', 'vod', 'series'];
+    if (get().profiles.length === 0 && contentTabs.includes(tab)) {
+      set({ activeTab: 'home' });
+      return;
+    }
+    set({ activeTab: tab });
+  },
   isAiPaletteOpen: false,
   setAiPaletteOpen: (open) => set({ isAiPaletteOpen: open }),
   aiHighlights: null,
@@ -321,9 +340,25 @@ export const useAppStore = create<AppStore>((set, get) => ({
   bootstrap: async () => {
     if (!engineUnsub) {
       engineUnsub = playerEngine.subscribe((partial) => {
-        set((state) => ({
-          player: { ...state.player, ...partial },
-        }));
+        set((state) => {
+          const next = { ...state.player, ...partial };
+          if (
+            next.timePos === state.player.timePos &&
+            next.duration === state.player.duration &&
+            next.paused === state.player.paused &&
+            next.buffering === state.player.buffering &&
+            next.volume === state.player.volume &&
+            next.muted === state.player.muted &&
+            next.error === state.player.error &&
+            next.stats.width === state.player.stats.width &&
+            next.stats.height === state.player.stats.height &&
+            next.stats.fps === state.player.stats.fps &&
+            next.engine === state.player.engine
+          ) {
+            return state;
+          }
+          return { player: next };
+        });
       });
     }
 
@@ -347,6 +382,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           deinterlace: settings.deinterlace,
         },
       });
+      await playerEngine.setVolume(settings.volume);
 
       if (profiles.length > 0) {
         const savedId = localStorage.getItem('fluxiptv_active_profile');
@@ -486,6 +522,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           vodItems: [],
           seriesItems: [],
           continueWatching: [],
+          activeTab: 'home',
         });
       }
     }
@@ -1024,7 +1061,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
         startTs: program.startTs,
         endTs: program.endTs,
         seekOffsetSec,
+        exactStart: seekOffsetSec > 0,
       });
+
+      const aligned = minuteAlignedCatchup(
+        resolved.protocol,
+        resolved.startTs,
+        profile?.epgOffsetMinutes ?? 0,
+      );
 
       const media: ActiveMedia = {
         mode: 'catchup',
@@ -1035,7 +1079,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         profileId: channel.profileId,
         channel,
         catchupProgram: program,
-        catchupResolved: resolved,
+        catchupResolved: { ...resolved, startTs: aligned.streamStart },
         userAgent: profile?.userAgent || settings.defaultUserAgent,
       };
 
@@ -1043,6 +1087,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       await playerEngine.load({
         url: resolved.url,
         userAgent: media.userAgent,
+        startSec: aligned.seekSec > 1 ? aligned.seekSec : undefined,
         isLive: false,
         settings,
       });
@@ -1072,7 +1117,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const earliestAllowed = now - maxBackDays * 86400;
     const clampedStart = Math.max(earliestAllowed, Math.floor(targetUnixTs));
 
-    const { channelEpg, settings, profiles } = get();
+    const { channelEpg, settings, profiles, activeMedia, player } = get();
     const matchingProg =
       channelEpg.find((p) => p.startTs <= clampedStart && p.endTs > clampedStart) ?? null;
     const endTs = matchingProg
@@ -1080,6 +1125,22 @@ export const useAppStore = create<AppStore>((set, get) => ({
       : Math.min(clampedStart + 7200, now);
 
     const profile = profiles.find((p) => p.id === channel.profileId);
+    const currentWindow = activeMedia?.catchupResolved;
+    if (
+      activeMedia?.mode === 'catchup' &&
+      activeMedia.channel?.id === channel.id &&
+      currentWindow &&
+      player.duration > 5 &&
+      clampedStart >= currentWindow.startTs &&
+      clampedStart < currentWindow.endTs - 2
+    ) {
+      const offset = clampedStart - currentWindow.startTs;
+      if (offset <= player.duration + 2) {
+        await playerEngine.seekAbsolute(offset);
+        return;
+      }
+    }
+
     try {
       const resolved = await api.resolveCatchup({
         profileId: channel.profileId,
@@ -1087,7 +1148,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
         startTs: clampedStart,
         endTs: Math.max(clampedStart + 120, endTs),
         seekOffsetSec: 0,
+        exactStart: true,
       });
+
+      const aligned = minuteAlignedCatchup(
+        resolved.protocol,
+        clampedStart,
+        profile?.epgOffsetMinutes ?? 0,
+      );
+      const windowEnd = Math.max(clampedStart + 120, endTs);
 
       const media: ActiveMedia = {
         mode: 'catchup',
@@ -1102,8 +1171,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
         catchupProgram: matchingProg,
         catchupResolved: {
           ...resolved,
-          startTs: clampedStart,
-          endTs: Math.max(clampedStart + 120, endTs),
+          startTs: aligned.streamStart,
+          endTs: windowEnd,
         },
         userAgent: profile?.userAgent || settings.defaultUserAgent,
       };
@@ -1112,6 +1181,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       await playerEngine.load({
         url: resolved.url,
         userAgent: media.userAgent,
+        startSec: aligned.seekSec > 1 ? aligned.seekSec : undefined,
         isLive: false,
         settings,
       });
@@ -1429,6 +1499,27 @@ export const useAppStore = create<AppStore>((set, get) => ({
     await playerEngine.setDeinterlace(next.deinterlace);
     await playerEngine.setVolume(next.volume);
     get().showToast('Ayarlar kaydedildi.', 'success');
+  },
+
+  setPlayerVolume: async (volume) => {
+    const clamped = Math.max(0, Math.min(130, Math.round(volume)));
+    await playerEngine.setVolume(clamped);
+    if (clamped > 0 && get().player.muted) {
+      await playerEngine.setMuted(false);
+    }
+    const next = { ...get().settings, volume: clamped };
+    set({ settings: next });
+    if (volumeSaveTimer) clearTimeout(volumeSaveTimer);
+    volumeSaveTimer = setTimeout(() => {
+      volumeSaveTimer = null;
+      if (isTauriRuntime()) {
+        void api.saveSettings(get().settings).catch(() => {});
+      }
+    }, 400);
+  },
+
+  setPlayerMuted: async (muted) => {
+    await playerEngine.setMuted(muted);
   },
 }));
 

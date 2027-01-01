@@ -294,7 +294,7 @@ export const SeriesPage: React.FC = () => {
       </div>
 
       {/* Grid */}
-      <div className="flex flex-1 flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <div className="flex flex-wrap items-center gap-3 border-b border-slate-800/80 bg-[#0b101b] p-3">
           <div className="relative max-w-md flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />

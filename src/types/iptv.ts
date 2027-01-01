@@ -218,6 +218,7 @@ export interface CatchupRequest {
   startTs: number;
   endTs: number;
   seekOffsetSec?: number;
+  exactStart?: boolean;
 }
 
 export interface CatchupResolved {
@@ -267,6 +268,17 @@ export interface AiTestResult {
   ok: boolean;
   message: string;
   models: string[];
+}
+
+export interface LocalLlmStatus {
+  ready: boolean;
+  runtimeFound: boolean;
+  modelPresent: boolean;
+  downloading: boolean;
+  loaded: boolean;
+  progress: number;
+  message: string;
+  modelLabel?: string;
 }
 
 export interface AiRecommendation {
@@ -367,4 +379,22 @@ export interface ActiveMedia {
   resumeSec?: number;
   /** User-Agent header to send with playback */
   userAgent?: string;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion?: string | null;
+  updateAvailable: boolean;
+  releaseName?: string | null;
+  releaseNotes?: string | null;
+  assetName?: string | null;
+  sourceReady: boolean;
+  message: string;
+}
+
+export interface UpdateProgress {
+  downloaded: number;
+  total?: number | null;
+  percent?: number | null;
+  stage: string;
 }

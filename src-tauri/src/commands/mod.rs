@@ -432,6 +432,7 @@ pub fn resolve_catchup(
         request.start_ts,
         request.end_ts,
         request.seek_offset_sec.unwrap_or(0),
+        request.exact_start,
     )
 }
 
@@ -561,35 +562,56 @@ pub fn mpv_init(
     cache_mb: u32,
     disk_cache: bool,
 ) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(wid) = linux_embed_wid(&window) {
+            match state.mpv.init(
+                Some(wid),
+                &hwdec,
+                deinterlace,
+                volume,
+                auto_reconnect,
+                cache_mb,
+                disk_cache,
+            ) {
+                Ok(()) => return Ok(()),
+                Err(err) => eprintln!("[FluxIPTV] X11 libmpv başlatılamadı: {err}"),
+            }
+            crate::mpv::linux_gl::free_render_context();
+            state.mpv.shutdown();
+        }
+        return crate::mpv::linux_gl::start(
+            &window,
+            &state.mpv,
+            &hwdec,
+            deinterlace,
+            volume,
+            auto_reconnect,
+            cache_mb,
+            disk_cache,
+        );
+    }
+
     #[cfg(target_os = "windows")]
     let wid = window.hwnd().ok().map(|h| h.0 as i64);
-    #[cfg(target_os = "linux")]
-    let wid = {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        window
-            .window_handle()
-            .ok()
-            .and_then(|wh| match wh.as_raw() {
-                RawWindowHandle::Xlib(h) => Some(h.window as i64),
-                RawWindowHandle::Xcb(h) => Some(h.window.get() as i64),
-                _ => None,
-            })
-    };
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let wid: Option<i64> = {
         let _ = &window;
         None
     };
 
-    state.mpv.init(
-        wid,
-        &hwdec,
-        deinterlace,
-        volume,
-        auto_reconnect,
-        cache_mb,
-        disk_cache,
-    )
+    #[cfg(not(target_os = "linux"))]
+    {
+        state.mpv.init(
+            wid,
+            &hwdec,
+            deinterlace,
+            volume,
+            auto_reconnect,
+            cache_mb,
+            disk_cache,
+        )
+    }
 }
 
 #[tauri::command]
@@ -992,6 +1014,17 @@ pub async fn ai_test_connection(
 }
 
 #[tauri::command]
+pub fn local_llm_status() -> ai::local_llm::LocalLlmStatus {
+    ai::local_llm::status()
+}
+
+#[tauri::command]
+pub fn local_llm_prepare() -> ai::local_llm::LocalLlmStatus {
+    ai::local_llm::start_prepare();
+    ai::local_llm::status()
+}
+
+#[tauri::command]
 pub async fn ai_assistant_query(
     state: State<'_, AppState>,
     profile_id: String,
@@ -1042,4 +1075,29 @@ pub async fn ai_daily_highlights(
 #[tauri::command]
 pub fn ai_clear_cache(state: State<'_, AppState>) -> Result<(), String> {
     state.db.clear_ai_cache()
+}
+
+#[cfg(target_os = "linux")]
+fn linux_embed_wid(window: &WebviewWindow) -> Option<i64> {
+    use gtk::prelude::*;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    if let Ok(handle) = window.window_handle() {
+        match handle.as_raw() {
+            RawWindowHandle::Xlib(h) if h.window != 0 => return Some(h.window as i64),
+            RawWindowHandle::Xcb(h) if h.window.get() != 0 => return Some(h.window.get() as i64),
+            _ => {}
+        }
+    }
+
+    // XWayland windows are X11 windows even when the raw handle is reported as Wayland.
+    let gtk_window = window.gtk_window().ok()?;
+    let gdk_window = gtk_window.window()?;
+    let x11_window = gdk_window.downcast::<gdkx11::X11Window>().ok()?;
+    let xid = x11_window.xid();
+    if xid == 0 {
+        None
+    } else {
+        Some(xid as i64)
+    }
 }

@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '@/services/api';
 import { useAppStore } from '@/store/useAppStore';
-import type { AiAssistantResponse, AiRecommendation } from '@/types/iptv';
+import type { AiAssistantResponse, AiRecommendation, LocalLlmStatus } from '@/types/iptv';
 
 const QUICK_PROMPTS = [
   'Şu an hangi spor kanallarında canlı maç var?',
@@ -38,13 +38,38 @@ export const AiCommandPalette: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AiAssistantResponse | null>(null);
+  const [localStatus, setLocalStatus] = useState<LocalLlmStatus | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const localProvider = !settings.aiProvider || settings.aiProvider === 'local';
 
   useEffect(() => {
     if (isAiPaletteOpen) {
       setTimeout(() => inputRef.current?.focus(), 40);
     }
   }, [isAiPaletteOpen]);
+
+  useEffect(() => {
+    if (!isAiPaletteOpen || !localProvider) return;
+    let cancelled = false;
+    const refresh = async () => {
+      try {
+        const status = await api.localLlmPrepare();
+        if (!cancelled) setLocalStatus(status);
+      } catch {
+        if (!cancelled) setLocalStatus(null);
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => {
+      void api.localLlmStatus().then((status) => {
+        if (!cancelled) setLocalStatus(status);
+      }).catch(() => undefined);
+    }, 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [isAiPaletteOpen, localProvider]);
 
   useEffect(() => {
     if (!isAiPaletteOpen) return;
@@ -73,7 +98,11 @@ export const AiCommandPalette: React.FC = () => {
     try {
       const resp = await api.aiAssistantQuery(activeProfileId, cleaned);
       setResult(resp);
-      if (resp.action) {
+      if (
+        resp.action &&
+        resp.action.actionType !== 'play_vod' &&
+        resp.action.actionType !== 'open_series'
+      ) {
         await executeAiAction(resp.action, resp.recommendations);
       }
     } catch (err) {
@@ -98,7 +127,9 @@ export const AiCommandPalette: React.FC = () => {
           ? `OpenRouter (${settings.aiModel || 'auto'})`
           : settings.aiProvider === 'ollama'
             ? `Ollama Yerel (${settings.aiModel || 'llama3.2'})`
-            : 'Yerel Akıllı Motor';
+            : localStatus?.ready
+              ? localStatus.modelLabel || 'Yerel Hafif Model'
+              : 'Yerel Akıllı Motor';
 
   return (
     <div
@@ -205,6 +236,9 @@ export const AiCommandPalette: React.FC = () => {
                 diziler üzerinden gerçek öneriler üretilir. &quot;Sesi 60 yap&quot; veya &quot;TV
                 rehberini aç&quot; gibi kontrol komutlarını da yazabilirsiniz.
               </p>
+              {localProvider && localStatus && (
+                <p className="mt-2 text-[11px] leading-relaxed text-slate-400">{localStatus.message}</p>
+              )}
             </div>
           )}
 

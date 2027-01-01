@@ -13,6 +13,7 @@ src-tauri/lib/*.so
 src-tauri/lib/*.dylib
 src-tauri/lib/*.a
 src-tauri/lib/*.lib
+src-tauri/lib/llama/
 
 # Local runtime & OS artifacts
 *.sqlite
@@ -23,3 +24,6 @@ src-tauri/lib/*.lib
 Thumbs.db
 .env
 .env.local
+
+# Local development notes; not part of the public source tree
+sohbet-gecmisi.md

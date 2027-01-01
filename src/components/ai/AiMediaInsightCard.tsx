@@ -189,7 +189,7 @@ export const AiMediaInsightCard: React.FC<Props> = ({
           {/* Subtle upgrade tip when using local engine */}
           {(!settings.aiProvider || settings.aiProvider === 'local') && (
             <div className="flex items-center justify-between border-t border-white/5 pt-2 text-[10px] text-slate-400">
-              <span>Daha derin yapay zeka eleştirisi için Gemini veya Ollama bağlayabilirsiniz.</span>
+              <span>Bu özet katalogdan hemen üretilir. Daha uzun eleştiri için Gemini veya Ollama bağlanabilir.</span>
               <button
                 onClick={() => {
                   closeVodDetail();
