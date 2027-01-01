@@ -10,10 +10,19 @@
     <img src="https://img.shields.io/badge/Rust-Backend-orange?style=flat-square&logo=rust&logoColor=white" alt="Rust" />
     <img src="https://img.shields.io/badge/React-19%20%2B%20TypeScript-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19" />
     <img src="https://img.shields.io/badge/Tailwind%20CSS-v4-38BDF8?style=flat-square&logo=tailwindcss&logoColor=white" alt="Tailwind CSS v4" />
-    <img src="https://img.shields.io/badge/Engine-libmpv%20GPU-8B5CF6?style=flat-square" alt="libmpv GPU" />
-    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-0EA5E9?style=flat-square" alt="Windows & Linux" />
+    <img src="https://img.shields.io/badge/Engine-libmpv%20GPU-8B5CF6?style=flat-square&logo=mpv&logoColor=white" alt="libmpv GPU" />
+    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-0EA5E9?style=flat-square&logo=windows11&logoColor=white" alt="Windows & Linux" />
   </p>
 </div>
+
+> [!IMPORTANT]
+> **Yasal Uyarı — Bu Bir IPTV Sağlayıcısı Değildir (Media Player Only)**
+>
+> **Flux IPTV Player** bir IPTV servisi, yayın sağlayıcısı veya abonelik satıcısı **değildir**. Uygulama içinde hiçbir canlı TV kanalı, film, dizi, M3U listesi veya yayın bağlantısı barındırılmaz, sağlanmaz ve satılmaz.
+>
+> Bu yazılım yalnızca kullanıcıların **kendi sahip oldukları yasal M3U / M3U8 veya Xtream kaynaklarını** oynatabilmesi için geliştirilmiş bağımsız bir masaüstü medya oynatıcısıdır.
+>
+> *(Disclaimer: Flux IPTV Player does **not** host, provide, sell, or distribute any IPTV streams, channels, playlists, or copyrighted content. Users must supply their own legal media sources.)*
 
 ---
 
@@ -172,5 +181,5 @@ cargo build --release --features custom-protocol --manifest-path src-tauri/Cargo
 ---
 
 <div align="center">
-  <sub><strong>Flux IPTV Player</strong> — Bu uygulama herhangi bir IPTV yayını veya kanal listesi sağlamaz; yalnızca kullanıcıların kendi M3U / Xtream kaynaklarını oynatmak için geliştirilmiş bir masaüstü oynatıcıdır.</sub>
+  <sub><strong>Flux IPTV Player</strong> — Bağımsız Açık Kaynak Masaüstü Medya Oynatıcı (İçerik / Yayın Sağlamaz)</sub>
 </div>
