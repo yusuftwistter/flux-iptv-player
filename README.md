@@ -15,7 +15,7 @@
   </p>
 </div>
 
-> [!Önemli]
+> [!IMPORTANT]
 > **Yasal Uyarı — Bu Bir IPTV Sağlayıcısı Değildir (Sadece Media Player)**
 >
 > **Flux IPTV Player** bir IPTV servisi, yayın sağlayıcısı veya abonelik satıcısı **değildir**. Uygulama içinde hiçbir canlı TV kanalı, film, dizi, M3U listesi veya yayın bağlantısı barındırılmaz, sağlanmaz ve satılmaz.
