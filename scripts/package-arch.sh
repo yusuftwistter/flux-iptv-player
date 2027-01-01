@@ -21,22 +21,23 @@ fi
 
 WORKDIR="$(mktemp -d)"
 trap 'rm -rf "$WORKDIR"' EXIT
-mkdir -p "$WORKDIR/pkg/usr/bin" \
-  "$WORKDIR/pkg/usr/lib/flux-iptv-player/llama" \
-  "$WORKDIR/pkg/usr/share/applications" \
-  "$WORKDIR/pkg/usr/share/icons/hicolor/128x128/apps" \
-  "$WORKDIR/pkg/usr/share/pixmaps"
+# Keep the staged tree outside makepkg's pkgdir. makepkg uses $WORKDIR/pkg/$pkgname.
+mkdir -p "$WORKDIR/stage/usr/bin" \
+  "$WORKDIR/stage/usr/lib/flux-iptv-player/llama" \
+  "$WORKDIR/stage/usr/share/applications" \
+  "$WORKDIR/stage/usr/share/icons/hicolor/128x128/apps" \
+  "$WORKDIR/stage/usr/share/pixmaps"
 
-install -Dm755 "$BIN" "$WORKDIR/pkg/usr/bin/flux-iptv-player"
+install -Dm755 "$BIN" "$WORKDIR/stage/usr/bin/flux-iptv-player"
 if [[ -x "$ROOT/src-tauri/lib/llama/llama-server" ]]; then
-  cp -a "$ROOT/src-tauri/lib/llama/." "$WORKDIR/pkg/usr/lib/flux-iptv-player/llama/"
+  cp -a "$ROOT/src-tauri/lib/llama/." "$WORKDIR/stage/usr/lib/flux-iptv-player/llama/"
 fi
 install -Dm644 "$ROOT/src-tauri/icons/128x128.png" \
-  "$WORKDIR/pkg/usr/share/icons/hicolor/128x128/apps/flux-iptv-player.png"
+  "$WORKDIR/stage/usr/share/icons/hicolor/128x128/apps/flux-iptv-player.png"
 install -Dm644 "$ROOT/src-tauri/icons/128x128.png" \
-  "$WORKDIR/pkg/usr/share/pixmaps/flux-iptv-player.png"
+  "$WORKDIR/stage/usr/share/pixmaps/flux-iptv-player.png"
 
-cat > "$WORKDIR/pkg/usr/share/applications/flux-iptv-player.desktop" <<EOF
+cat > "$WORKDIR/stage/usr/share/applications/flux-iptv-player.desktop" <<EOF
 [Desktop Entry]
 Name=Flux IPTV Player
 Comment=Windows and Linux desktop media player
@@ -59,7 +60,7 @@ license=('GPL-3.0-only')
 depends=('webkit2gtk-4.1' 'mpv' 'libayatana-appindicator' 'hicolor-icon-theme' 'gcc-libs')
 options=('!strip')
 package() {
-  cp -a "$WORKDIR/pkg/." "\$pkgdir/"
+  cp -a "$WORKDIR/stage/." "\$pkgdir/"
 }
 EOF
 
