@@ -37,6 +37,9 @@ export interface LoadOptions {
  */
 /** Xtream live and timeshift URLs are MPEG-TS. The web engine plays the HLS form, same as preview. */
 export function webStreamUrl(url: string): string {
+  if (/^http:\/\/127\.0\.0\.1:\d+\/stream\/\d+\.ts$/i.test(url)) {
+    return url.replace('/stream/', '/preview/').replace(/\.ts$/i, '.m3u8');
+  }
   if (/\/(live|timeshift)\/.+\.ts(\?.*)?$/i.test(url)) {
     return url.replace(/\.ts(\?.*)?$/i, '.m3u8$1');
   }
@@ -47,10 +50,21 @@ class FluxPlayerEngine {
   private engineType: 'libmpv' | 'hls-web' = isTauriRuntime() ? 'libmpv' : 'hls-web';
   private mpvInitialized = false;
   private mpvInitAttempted = false;
-  private mpvPollTimer: ReturnType<typeof setInterval> | null = null;
+  private mpvPollTimer: ReturnType<typeof setTimeout> | null = null;
+  private mpvPollCancel: (() => void) | null = null;
   private volume = 85;
   private muted = false;
   private audioSeeded = false;
+  private lastTimePos = 0;
+  private lastDuration = 0;
+  private lastLocalVolumeAt = 0;
+  private lastLocalMuteAt = 0;
+  private lastLocalPauseAt = 0;
+  private lastLocalSeekAt = 0;
+  private lastLocalTrackAt = 0;
+  private lastTracks: MediaTrack[] = [];
+  private pendingVolume: number | null = null;
+  private volumeFlushing = false;
   private loadSeq = 0;
   private loadWatchdog: ReturnType<typeof setTimeout> | null = null;
   private loadTimedOut = false;
@@ -139,8 +153,12 @@ class FluxPlayerEngine {
   }
 
   private stopMpvPolling(): void {
+    if (this.mpvPollCancel) {
+      this.mpvPollCancel();
+      this.mpvPollCancel = null;
+    }
     if (this.mpvPollTimer) {
-      clearInterval(this.mpvPollTimer);
+      clearTimeout(this.mpvPollTimer);
       this.mpvPollTimer = null;
     }
   }
@@ -148,63 +166,69 @@ class FluxPlayerEngine {
   private startMpvPolling(): void {
     this.stopMpvPolling();
     let busy = false;
-    let tick = 0;
-    this.mpvPollTimer = setInterval(async () => {
-      if (busy || this.engineType !== 'libmpv' || !this.mpvInitialized) return;
+    let cancelled = false;
+    const pollOnce = async () => {
+      if (cancelled || busy || this.engineType !== 'libmpv' || !this.mpvInitialized) return;
       busy = true;
-      tick += 1;
+      let stillStarting = false;
       try {
-        const wantDetails = !this.detailsLoadedForCurrentStream || tick % 12 === 0;
-        const st = await api.mpvGetState(wantDetails);
+        // Backend serves an event-driven mpv_observe_property memory cache (zero mpv lock contention).
+        const st = await api.mpvGetState(true);
         if (!st.initialized) return;
 
-        if (st.width > 0 && wantDetails && st.tracks.length > 0) {
+        if (st.width > 0 && st.tracks.length > 0) {
           this.detailsLoadedForCurrentStream = true;
         }
 
-        const nextStats: PlayerTechStats = wantDetails
-          ? {
-              engine: 'libmpv',
-              width: st.width,
-              height: st.height,
-              fps: st.fps,
-              videoCodec: st.videoCodec,
-              audioCodec: st.audioCodec,
-              videoBitrateKbps: st.videoBitrateKbps,
-              cacheDurationSec: st.cacheDurationSec,
-              cacheUsedMb: 0,
-              hwdecCurrent: st.hwdecCurrent,
-            }
-          : {
-              ...this.lastStats,
-              engine: 'libmpv',
-              width: st.width,
-              height: st.height,
-            };
+        const nextStats: PlayerTechStats = {
+          engine: 'libmpv',
+          width: st.width,
+          height: st.height,
+          fps: st.fps,
+          videoCodec: st.videoCodec,
+          audioCodec: st.audioCodec,
+          videoBitrateKbps: st.videoBitrateKbps,
+          cacheDurationSec: st.cacheDurationSec,
+          cacheUsedMb: 0,
+          hwdecCurrent: st.hwdecCurrent,
+        };
         this.lastStats = nextStats;
 
         const buffering =
           st.buffering || (!st.idleActive && st.width === 0 && st.timePos === 0 && !st.lastError);
         const started = st.width > 0 || st.timePos > 0.2;
+        stillStarting = !started && !st.lastError && !this.loadTimedOut;
         if (started || st.lastError) {
           this.clearLoadWatchdog();
           if (started) this.loadTimedOut = false;
         }
 
+        const now = Date.now();
+        const keepLocalSeek = now - this.lastLocalSeekAt < 1000;
+        const keepLocalVolume = now - this.lastLocalVolumeAt < 900 || this.volumeFlushing;
+        const keepLocalMute = now - this.lastLocalMuteAt < 900;
+        const keepLocalPause = now - this.lastLocalPauseAt < 900;
+        const keepLocalTracks = now - this.lastLocalTrackAt < 1500;
+
+        if (!keepLocalSeek) {
+          this.lastTimePos = st.timePos;
+        }
+        this.lastDuration = st.duration;
+
         const patch: Partial<PlayerSnapshot> = {
-          paused: st.paused,
+          ...(keepLocalPause ? {} : { paused: st.paused }),
           buffering: this.loadTimedOut ? false : buffering || !started,
-          timePos: st.timePos,
+          ...(keepLocalSeek ? {} : { timePos: st.timePos }),
           duration: st.duration,
-          volume: st.volume,
-          muted: st.muted,
+          ...(keepLocalVolume ? {} : { volume: st.volume }),
+          ...(keepLocalMute ? {} : { muted: st.muted }),
           speed: st.speed || 1,
           error: st.lastError ?? (this.loadTimedOut && !started ? 'Yayın yüklenemedi. Kanalı yeniden deneyin.' : null),
           stats: nextStats,
         };
 
-        if (wantDetails) {
-          patch.tracks = (st.tracks ?? []).map((t) => ({
+        if (!keepLocalTracks) {
+          const mapped: MediaTrack[] = (st.tracks ?? []).map((t) => ({
             id: t.id,
             type: t.type,
             title: t.title ?? undefined,
@@ -212,6 +236,10 @@ class FluxPlayerEngine {
             codec: t.codec ?? undefined,
             selected: t.selected,
           }));
+          if (!tracksEqual(this.lastTracks, mapped)) {
+            this.lastTracks = mapped;
+            patch.tracks = mapped;
+          }
         }
 
         this.emit(patch);
@@ -219,8 +247,16 @@ class FluxPlayerEngine {
         // Ignore transient poll error
       } finally {
         busy = false;
+        if (!cancelled && this.engineType === 'libmpv' && this.mpvInitialized) {
+          // Poll rapidly (100ms) while waiting for the first video frame so the loading veil lifts instantly.
+          this.mpvPollTimer = setTimeout(() => void pollOnce(), stillStarting ? 100 : 400);
+        }
       }
-    }, 750);
+    };
+    this.mpvPollCancel = () => {
+      cancelled = true;
+    };
+    this.mpvPollTimer = setTimeout(() => void pollOnce(), 90);
   }
 
   public async refreshDetails(): Promise<void> {
@@ -241,16 +277,18 @@ class FluxPlayerEngine {
         hwdecCurrent: st.hwdecCurrent,
       };
       this.lastStats = nextStats;
+      const mapped: MediaTrack[] = (st.tracks ?? []).map((t) => ({
+        id: t.id,
+        type: t.type,
+        title: t.title ?? undefined,
+        lang: t.lang ?? undefined,
+        codec: t.codec ?? undefined,
+        selected: t.selected,
+      }));
+      this.lastTracks = mapped;
       this.emit({
         stats: nextStats,
-        tracks: (st.tracks ?? []).map((t) => ({
-          id: t.id,
-          type: t.type,
-          title: t.title ?? undefined,
-          lang: t.lang ?? undefined,
-          codec: t.codec ?? undefined,
-          selected: t.selected,
-        })),
+        tracks: mapped,
       });
     } catch {
       // Ignore
@@ -260,6 +298,8 @@ class FluxPlayerEngine {
   public async load(opts: LoadOptions): Promise<void> {
     const seq = ++this.loadSeq;
     this.detailsLoadedForCurrentStream = false;
+    this.lastTracks = [];
+    this.lastLocalTrackAt = 0;
     this.lastStats = {
       ...this.lastStats,
       width: 0,
@@ -575,47 +615,84 @@ class FluxPlayerEngine {
   }
 
   public async setPaused(paused: boolean): Promise<void> {
+    this.lastLocalPauseAt = Date.now();
+    this.emit({ paused });
     if (this.engineType === 'libmpv') {
       await api.mpvSetProperty('pause', paused ? 'yes' : 'no').catch(() => {});
     } else if (this.videoEl) {
       if (paused) this.videoEl.pause();
       else await this.videoEl.play().catch(() => {});
     }
-    this.emit({ paused });
   }
 
   public async seekRelative(deltaSec: number): Promise<void> {
+    const base = this.engineType === 'libmpv' ? this.lastTimePos : (this.videoEl?.currentTime ?? this.lastTimePos);
+    const optimistic = Math.max(
+      0,
+      this.lastDuration > 0 ? Math.min(this.lastDuration, base + deltaSec) : base + deltaSec,
+    );
+    this.lastTimePos = optimistic;
+    this.lastLocalSeekAt = Date.now();
+    this.emit({ timePos: optimistic });
+
     if (this.engineType === 'libmpv') {
-      await api.mpvCommand(['seek', String(deltaSec), 'relative', 'exact']).catch(() => {});
+      await api.mpvCommand(['seek', String(deltaSec), 'relative', 'keyframes']).catch(() => {});
     } else if (this.videoEl) {
-      this.videoEl.currentTime = Math.max(0, this.videoEl.currentTime + deltaSec);
+      this.videoEl.currentTime = optimistic;
     }
   }
 
   public async seekAbsolute(targetSec: number): Promise<void> {
     const safe = Math.max(0, targetSec);
+    this.lastTimePos = safe;
+    this.lastLocalSeekAt = Date.now();
+    this.emit({ timePos: safe });
+
     if (this.engineType === 'libmpv') {
-      await api.mpvCommand(['seek', String(safe), 'absolute', 'exact']).catch(() => {});
+      await api.mpvCommand(['seek', String(safe), 'absolute', 'keyframes']).catch(() => {});
     } else if (this.videoEl) {
       this.videoEl.currentTime = safe;
     }
+  }
+
+  private flushPendingVolume(): void {
+    if (this.volumeFlushing) return;
+    const next = this.pendingVolume;
+    if (next === null) return;
+    this.pendingVolume = null;
+    this.volumeFlushing = true;
+    void api
+      .mpvSetProperty('volume', String(next))
+      .catch(() => {})
+      .finally(() => {
+        this.volumeFlushing = false;
+        if (this.pendingVolume !== null) {
+          this.flushPendingVolume();
+        }
+      });
   }
 
   public async setVolume(vol: number): Promise<void> {
     const clamped = Math.min(130, Math.max(0, Math.round(vol)));
     this.volume = clamped;
     this.audioSeeded = true;
+    this.lastLocalVolumeAt = Date.now();
+    this.emit({ volume: clamped });
+
     if (this.engineType === 'libmpv') {
-      await api.mpvSetProperty('volume', String(clamped)).catch(() => {});
+      this.pendingVolume = clamped;
+      this.flushPendingVolume();
     } else if (this.videoEl) {
       this.videoEl.volume = Math.min(1, clamped / 100);
     }
-    this.emit({ volume: clamped });
   }
 
   public async setMuted(muted: boolean): Promise<void> {
     this.muted = muted;
     this.audioSeeded = true;
+    this.lastLocalMuteAt = Date.now();
+    this.emit({ muted });
+
     if (this.engineType === 'libmpv') {
       await api.mpvSetProperty('mute', muted ? 'yes' : 'no').catch(() => {});
     } else if (this.videoEl) {
@@ -624,7 +701,6 @@ class FluxPlayerEngine {
     if (isTauriRuntime()) {
       void api.setAppAudioMuted(muted).catch(() => {});
     }
-    this.emit({ muted });
   }
 
   public async setSpeed(speed: number): Promise<void> {
@@ -653,6 +729,11 @@ class FluxPlayerEngine {
 
   public async selectAudioTrack(trackId: number): Promise<void> {
     if (this.engineType === 'libmpv') {
+      this.lastLocalTrackAt = Date.now();
+      this.lastTracks = this.lastTracks.map((t) =>
+        t.type === 'audio' ? { ...t, selected: t.id === trackId } : t,
+      );
+      this.emit({ tracks: this.lastTracks });
       await api.mpvSetProperty('aid', String(trackId)).catch(() => {});
     } else if (this.hls) {
       this.hls.audioTrack = trackId - 1;
@@ -662,6 +743,11 @@ class FluxPlayerEngine {
 
   public async selectSubtitleTrack(trackId: number | 'no'): Promise<void> {
     if (this.engineType === 'libmpv') {
+      this.lastLocalTrackAt = Date.now();
+      this.lastTracks = this.lastTracks.map((t) =>
+        t.type === 'sub' ? { ...t, selected: trackId !== 'no' && t.id === trackId } : t,
+      );
+      this.emit({ tracks: this.lastTracks });
       await api.mpvSetProperty('sid', String(trackId)).catch(() => {});
     } else if (this.hls) {
       this.hls.subtitleTrack = trackId === 'no' ? -1 : trackId - 1;
@@ -736,6 +822,23 @@ function translateHlsError(details: string): string {
     default:
       return 'Yayın oynatılırken akış hatası oluştu.';
   }
+}
+
+function tracksEqual(a: MediaTrack[], b: MediaTrack[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (
+      a[i].id !== b[i].id ||
+      a[i].type !== b[i].type ||
+      a[i].selected !== b[i].selected ||
+      a[i].title !== b[i].title ||
+      a[i].lang !== b[i].lang ||
+      a[i].codec !== b[i].codec
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export const playerEngine = new FluxPlayerEngine();

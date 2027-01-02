@@ -16,18 +16,22 @@ import {
   X,
 } from 'lucide-react';
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
-import { useAppStore } from '@/store/useAppStore';
+import { DEFAULT_FLUX_USER_AGENT, useAppStore } from '@/store/useAppStore';
 import { isTauriRuntime } from '@/services/api';
 import { formatExpiryDate } from '@/utils/format';
 import type { Profile } from '@/types/iptv';
 
 type SourceFormMode = 'xtream' | 'm3u_url' | 'm3u_file';
 
-const DEFAULT_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const DEFAULT_UA = DEFAULT_FLUX_USER_AGENT;
 
 const UA_PRESETS = [
-  { label: 'Chrome Desktop (Önerilen)', value: DEFAULT_UA },
+  { label: `Otomatik — ${DEFAULT_UA} (Önerilen)`, value: DEFAULT_UA },
+  {
+    label: 'Chrome Desktop (Yedek Uyumluluk)',
+    value:
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  },
   { label: 'IPTV Smarters Pro', value: 'IPTVSmartersPro' },
   { label: 'VLC Media Player', value: 'VLC/3.0.20 LibVLC/3.0.20' },
   { label: 'TiviMate', value: 'TiviMate/4.7.0 (Linux; Android 11)' },
@@ -94,9 +98,7 @@ export const ProfilesPage: React.FC = () => {
     setStreamFormat(p.streamFormat === 'm3u8' ? 'm3u8' : 'ts');
     setM3uUrl(p.m3uUrl ?? '');
     setEpgUrl(p.epgUrl ?? '');
-    setUserAgent(
-      p.userAgent && !p.userAgent.startsWith('FluxIPTV') ? p.userAgent : DEFAULT_UA,
-    );
+    setUserAgent(p.userAgent?.trim() ? p.userAgent : DEFAULT_UA);
     setOffsetMin(p.epgOffsetMinutes ?? 0);
     formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };

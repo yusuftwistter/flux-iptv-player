@@ -116,6 +116,11 @@ export const VideoPlayerOverlay: React.FC = () => {
   const prevWinSizeRef = useRef<{ w: number; h: number } | null>(null);
 
   const [hudVisible, setHudVisible] = useState(true);
+  const hudVisibleRef = useRef(true);
+  const lastHudBumpRef = useRef(0);
+  const hoverTooltipRef = useRef<HTMLDivElement | null>(null);
+  const hoverLineRef = useRef<HTMLDivElement | null>(null);
+  const scrubAnchorNowRef = useRef<number | null>(null);
   const [showTracksMenu, setShowTracksMenu] = useState(false);
   const [showVideoMenu, setShowVideoMenu] = useState(false);
   const [showClockPicker, setShowClockPicker] = useState(false);
@@ -124,7 +129,6 @@ export const VideoPlayerOverlay: React.FC = () => {
   const [showStats, setShowStats] = useState(false);
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [scrubValue, setScrubValue] = useState(0);
-  const [timelineHoverRatio, setTimelineHoverRatio] = useState<number | null>(null);
   const [nowTs, setNowTs] = useState(() => Math.floor(Date.now() / 1000));
   const [bufferingSince, setBufferingSince] = useState<number | null>(null);
 
@@ -303,15 +307,23 @@ export const VideoPlayerOverlay: React.FC = () => {
   }, [isTimeshiftReplay, activeMedia, player.timePos, nowTs]);
 
   const filteredDrawerChannels = useMemo(() => {
+    if (!showChannelDrawer) return [];
     const q = drawerSearch.trim().toLowerCase();
     const list = q
       ? channels.filter((c) => c.name.toLowerCase().includes(q) || String(c.num).includes(q))
       : channels;
     return list.slice(0, 150);
-  }, [channels, drawerSearch]);
+  }, [showChannelDrawer, channels, drawerSearch]);
 
-  const bumpHud = () => {
-    setHudVisible(true);
+  const bumpHud = (force = false) => {
+    const now = Date.now();
+    if (!hudVisibleRef.current) {
+      hudVisibleRef.current = true;
+      setHudVisible(true);
+    } else if (!force && now - lastHudBumpRef.current < 250) {
+      return;
+    }
+    lastHudBumpRef.current = now;
     if (hudTimerRef.current) clearTimeout(hudTimerRef.current);
     hudTimerRef.current = setTimeout(() => {
       if (
@@ -323,6 +335,7 @@ export const VideoPlayerOverlay: React.FC = () => {
         !isScrubbing &&
         !player.paused
       ) {
+        hudVisibleRef.current = false;
         setHudVisible(false);
       }
     }, 3800);
@@ -330,7 +343,7 @@ export const VideoPlayerOverlay: React.FC = () => {
 
   useEffect(() => {
     if (!isPlayerOpen) return;
-    bumpHud();
+    bumpHud(true);
     return () => {
       if (hudTimerRef.current) clearTimeout(hudTimerRef.current);
     };
@@ -405,144 +418,127 @@ export const VideoPlayerOverlay: React.FC = () => {
   };
 
   // Keyboard shortcuts: Zapping, Number jump, Previous channel, DVR, PiP
+  const keyDownHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyDownHandlerRef.current = (e: KeyboardEvent) => {
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    bumpHud();
+
+    // Number-key direct channel jump (0-9) when watching Live TV
+    if (activeMedia?.channel && /^[0-9]$/.test(e.key)) {
+      e.preventDefault();
+      const nextDigits = (channelDigits + e.key).slice(0, 4);
+      setChannelDigits(nextDigits);
+      if (numTimerRef.current) clearTimeout(numTimerRef.current);
+      numTimerRef.current = setTimeout(() => {
+        const targetNum = Number(nextDigits);
+        setChannelDigits('');
+        const found = channels.find((c) => c.num === targetNum);
+        if (found) {
+          void playLiveChannel(found);
+        } else {
+          showToast(`Kanal #${targetNum} bulunamadı.`, 'info');
+        }
+      }, 1200);
+      return;
+    }
+
+    switch (e.key) {
+      case ' ':
+      case 'k':
+        e.preventDefault();
+        void playerEngine.setPaused(!player.paused);
+        break;
+      case 'PageUp':
+        if (activeMedia?.channel) {
+          e.preventDefault();
+          void zapChannel(1);
+        }
+        break;
+      case 'PageDown':
+        if (activeMedia?.channel) {
+          e.preventDefault();
+          void zapChannel(-1);
+        }
+        break;
+      case 'Backspace':
+        if (activeMedia?.channel) {
+          e.preventDefault();
+          void playPreviousChannel();
+        }
+        break;
+      case 'c':
+      case 'C':
+        if (activeMedia?.channel) {
+          setShowChannelDrawer((v) => !v);
+          setShowEpgDrawerInPlayer(false);
+        }
+        break;
+      case 'ArrowLeft':
+        e.preventDefault();
+        if (isVodOrEpisode) {
+          void playerEngine.seekRelative(e.shiftKey ? -60 : -10);
+        } else if (hasTimeshift) {
+          void jumpByClockDelta(e.shiftKey ? -60 : -10);
+        }
+        break;
+      case 'ArrowRight':
+        e.preventDefault();
+        if (isVodOrEpisode) {
+          void playerEngine.seekRelative(e.shiftKey ? 60 : 10);
+        } else if (hasTimeshift && isTimeshiftReplay) {
+          void jumpByClockDelta(e.shiftKey ? 60 : 10);
+        }
+        break;
+      case 'ArrowUp':
+        e.preventDefault();
+        void setPlayerVolume(player.volume + 5);
+        break;
+      case 'ArrowDown':
+        e.preventDefault();
+        void setPlayerVolume(player.volume - 5);
+        break;
+      case 'm':
+      case 'M':
+        noteLocalMuteChange();
+        void setPlayerMuted(!player.muted);
+        break;
+      case 'f':
+      case 'F':
+        void toggleFullscreen();
+        break;
+      case 'l':
+      case 'L':
+        if (activeMedia?.channel && isTimeshiftReplay) void returnToLive();
+        break;
+      case 'e':
+      case 'E':
+        if (activeMedia?.channel && (hasTimeshift || channelEpg.length > 0)) {
+          setShowEpgDrawerInPlayer(!showEpgDrawerInPlayer);
+          setShowChannelDrawer(false);
+        }
+        break;
+      case 'i':
+      case 'I': {
+        const next = !showStats;
+        setShowStats(next);
+        if (next) void playerEngine.refreshDetails();
+        break;
+      }
+      case 'Escape':
+        if (showClockPicker) setShowClockPicker(false);
+        else if (showChannelDrawer) setShowChannelDrawer(false);
+        else if (showEpgDrawerInPlayer) setShowEpgDrawerInPlayer(false);
+        else if (isFullscreen) void toggleFullscreen();
+        break;
+    }
+  };
+
   useEffect(() => {
     if (!isPlayerOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      bumpHud();
-
-      // Number-key direct channel jump (0-9) when watching Live TV
-      if (activeMedia?.channel && /^[0-9]$/.test(e.key)) {
-        e.preventDefault();
-        const nextDigits = (channelDigits + e.key).slice(0, 4);
-        setChannelDigits(nextDigits);
-        if (numTimerRef.current) clearTimeout(numTimerRef.current);
-        numTimerRef.current = setTimeout(() => {
-          const targetNum = Number(nextDigits);
-          setChannelDigits('');
-          const found = channels.find((c) => c.num === targetNum);
-          if (found) {
-            void playLiveChannel(found);
-          } else {
-            showToast(`Kanal #${targetNum} bulunamadı.`, 'info');
-          }
-        }, 1200);
-        return;
-      }
-
-      switch (e.key) {
-        case ' ':
-        case 'k':
-          e.preventDefault();
-          void playerEngine.setPaused(!player.paused);
-          break;
-        case 'PageUp':
-          if (activeMedia?.channel) {
-            e.preventDefault();
-            void zapChannel(1);
-          }
-          break;
-        case 'PageDown':
-          if (activeMedia?.channel) {
-            e.preventDefault();
-            void zapChannel(-1);
-          }
-          break;
-        case 'Backspace':
-          if (activeMedia?.channel) {
-            e.preventDefault();
-            void playPreviousChannel();
-          }
-          break;
-        case 'c':
-        case 'C':
-          if (activeMedia?.channel) {
-            setShowChannelDrawer((v) => !v);
-            setShowEpgDrawerInPlayer(false);
-          }
-          break;
-        case 'ArrowLeft':
-          e.preventDefault();
-          if (isVodOrEpisode) {
-            void playerEngine.seekRelative(e.shiftKey ? -60 : -10);
-          } else if (hasTimeshift) {
-            void jumpByClockDelta(e.shiftKey ? -60 : -10);
-          }
-          break;
-        case 'ArrowRight':
-          e.preventDefault();
-          if (isVodOrEpisode) {
-            void playerEngine.seekRelative(e.shiftKey ? 60 : 10);
-          } else if (hasTimeshift && isTimeshiftReplay) {
-            void jumpByClockDelta(e.shiftKey ? 60 : 10);
-          }
-          break;
-        case 'ArrowUp':
-          e.preventDefault();
-          void setPlayerVolume(player.volume + 5);
-          break;
-        case 'ArrowDown':
-          e.preventDefault();
-          void setPlayerVolume(player.volume - 5);
-          break;
-        case 'm':
-        case 'M':
-          noteLocalMuteChange();
-          void setPlayerMuted(!player.muted);
-          break;
-        case 'f':
-        case 'F':
-          void toggleFullscreen();
-          break;
-        case 'l':
-        case 'L':
-          if (activeMedia?.channel && isTimeshiftReplay) void returnToLive();
-          break;
-        case 'e':
-        case 'E':
-          if (activeMedia?.channel && (hasTimeshift || channelEpg.length > 0)) {
-            setShowEpgDrawerInPlayer(!showEpgDrawerInPlayer);
-            setShowChannelDrawer(false);
-          }
-          break;
-        case 'i':
-        case 'I': {
-          const next = !showStats;
-          setShowStats(next);
-          if (next) void playerEngine.refreshDetails();
-          break;
-        }
-        case 'Escape':
-          if (showClockPicker) setShowClockPicker(false);
-          else if (showChannelDrawer) setShowChannelDrawer(false);
-          else if (showEpgDrawerInPlayer) setShowEpgDrawerInPlayer(false);
-          else if (isFullscreen) void toggleFullscreen();
-          break;
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    isPlayerOpen,
-    player.paused,
-    player.volume,
-    player.muted,
-    setPlayerVolume,
-    setPlayerMuted,
-    isFullscreen,
-    showEpgDrawerInPlayer,
-    showChannelDrawer,
-    showClockPicker,
-    showStats,
-    activeMedia,
-    hasTimeshift,
-    isVodOrEpisode,
-    isTimeshiftReplay,
-    currentWatchClockTs,
-    channelEpg.length,
-    channelDigits,
-    channels,
-  ]);
+    const listener = (e: KeyboardEvent) => keyDownHandlerRef.current(e);
+    window.addEventListener('keydown', listener);
+    return () => window.removeEventListener('keydown', listener);
+  }, [isPlayerOpen]);
 
   const toggleFullscreen = async () => {
     try {
@@ -618,9 +614,10 @@ export const VideoPlayerOverlay: React.FC = () => {
     }
 
     if (hasTimeshift) {
+      const effectiveNow = isScrubbing && scrubAnchorNowRef.current !== null ? scrubAnchorNowRef.current : nowTs;
       if (isTimeshiftReplay && activeMedia.catchupProgram) {
         const min = activeMedia.catchupProgram.startTs;
-        const max = Math.min(activeMedia.catchupProgram.endTs, nowTs);
+        const max = Math.min(activeMedia.catchupProgram.endTs, effectiveNow);
         const current = isScrubbing
           ? scrubValue
           : Math.min(max, Math.max(min, currentWatchClockTs));
@@ -631,17 +628,17 @@ export const VideoPlayerOverlay: React.FC = () => {
           current,
           leftText: formatClock(min),
           centerText: isScrubbing
-            ? `Seçilen Saat: ${formatClockWithSeconds(current)} • ${activeMedia.catchupProgram.title}`
+            ? `Seçilen Saat: ${formatClock(current)} • ${activeMedia.catchupProgram.title}`
             : `${formatClockWithSeconds(current)} • ${activeMedia.catchupProgram.title}`,
           rightText: formatClock(max),
         };
       }
 
-      const defaultStart = nowTs - 3 * 3600;
+      const defaultStart = effectiveNow - 3 * 3600;
       const min = isTimeshiftReplay
         ? Math.min(defaultStart, currentWatchClockTs - 1800)
         : defaultStart;
-      const max = nowTs;
+      const max = effectiveNow;
       const current = isScrubbing ? scrubValue : Math.min(max, Math.max(min, currentWatchClockTs));
       return {
         kind: 'clock' as const,
@@ -650,11 +647,11 @@ export const VideoPlayerOverlay: React.FC = () => {
         current,
         leftText: `${formatDayLabel(min)} ${formatClock(min)}`,
         centerText: isScrubbing
-          ? `Seçilen Saat: ${formatClockWithSeconds(current)}`
+          ? `Seçilen Saat: ${formatClock(current)}`
           : isTimeshiftReplay
             ? `İzlenen Saat: ${formatClockWithSeconds(current)}`
-            : `Canlı Saat: ${formatClockWithSeconds(nowTs)}`,
-        rightText: `${formatClock(nowTs)} CANLI`,
+            : `Canlı Saat: ${formatClockWithSeconds(effectiveNow)}`,
+        rightText: `${formatClock(effectiveNow)} CANLI`,
       };
     }
 
@@ -673,6 +670,7 @@ export const VideoPlayerOverlay: React.FC = () => {
   ]);
 
   const handleTimelineCommit = async (val: number) => {
+    scrubAnchorNowRef.current = null;
     setIsScrubbing(false);
     if (!timeline) return;
     if (timeline.kind === 'media') {
@@ -683,6 +681,7 @@ export const VideoPlayerOverlay: React.FC = () => {
   };
 
   const groupedEpg = useMemo(() => {
+    if (!showEpgDrawerInPlayer) return [];
     const groups: { dayLabel: string; items: EpgProgram[] }[] = [];
     for (const p of channelEpg) {
       const label = formatDayLabel(p.startTs);
@@ -691,7 +690,7 @@ export const VideoPlayerOverlay: React.FC = () => {
       else groups.push({ dayLabel: label, items: [p] });
     }
     return groups;
-  }, [channelEpg]);
+  }, [showEpgDrawerInPlayer, channelEpg]);
 
   const adjacentCatchup = useMemo(() => {
     if (!isTimeshiftReplay || !activeMedia?.catchupProgram || channelEpg.length === 0) {
@@ -732,7 +731,7 @@ export const VideoPlayerOverlay: React.FC = () => {
       className={`fixed inset-0 z-50 flex flex-col justify-between overflow-hidden ${
         isWebEngine || !hasVideoFrame ? 'bg-[#05070c]' : 'mpv-transparent-stage'
       } ${!hudVisible ? 'cursor-none' : ''}`}
-      onMouseMove={bumpHud}
+      onMouseMove={() => bumpHud(false)}
       onDoubleClick={() => void toggleFullscreen()}
     >
       <video
@@ -1360,85 +1359,121 @@ export const VideoPlayerOverlay: React.FC = () => {
               </span>
             </div>
 
-            <div
-              className="relative flex h-5 items-center"
-              onMouseMove={(event) => {
-                const rect = event.currentTarget.getBoundingClientRect();
-                const ratio = (event.clientX - rect.left) / Math.max(1, rect.width);
-                setTimelineHoverRatio(Math.min(1, Math.max(0, ratio)));
-                bumpHud();
-              }}
-              onMouseLeave={() => setTimelineHoverRatio(null)}
-            >
-              {(timelineHoverRatio !== null || isScrubbing) && (
+            {(() => {
+              const computePointerTimeline = (el: HTMLDivElement, clientX: number) => {
+                const rect = el.getBoundingClientRect();
+                const ratio = Math.min(
+                  1,
+                  Math.max(0, (clientX - rect.left) / Math.max(1, rect.width)),
+                );
+                const raw = timeline.min + ratio * (timeline.max - timeline.min);
+                const value =
+                  timeline.kind === 'clock'
+                    ? Math.min(
+                        timeline.max,
+                        Math.max(timeline.min, Math.round(raw / 60) * 60),
+                      )
+                    : Math.min(timeline.max, Math.max(timeline.min, Math.round(raw)));
+                const snappedRatio =
+                  (value - timeline.min) / Math.max(1, timeline.max - timeline.min);
+                const label =
+                  timeline.kind === 'clock' ? formatClock(value) : formatDuration(value);
+                return { value, pct: `${Math.min(100, Math.max(0, snappedRatio * 100))}%`, label };
+              };
+
+              const updateHoverVisuals = (pct: string, label: string) => {
+                if (hoverTooltipRef.current) {
+                  hoverTooltipRef.current.style.left = pct;
+                  hoverTooltipRef.current.style.opacity = '1';
+                  hoverTooltipRef.current.textContent = label;
+                }
+                if (hoverLineRef.current) {
+                  hoverLineRef.current.style.left = pct;
+                  hoverLineRef.current.style.opacity = '1';
+                }
+              };
+
+              const currentPct = Math.min(
+                100,
+                Math.max(
+                  0,
+                  ((timeline.current - timeline.min) /
+                    Math.max(1, timeline.max - timeline.min)) *
+                    100,
+                ),
+              );
+
+              return (
                 <div
-                  className="pointer-events-none absolute -top-8 z-10 -translate-x-1/2 rounded-md bg-slate-950/95 px-2 py-1 font-mono text-[11px] font-semibold text-emerald-300 ring-1 ring-emerald-400/40"
-                  style={{
-                    left: `${
-                      (timelineHoverRatio ??
-                        (timeline.current - timeline.min) / Math.max(1, timeline.max - timeline.min)) * 100
-                    }%`,
+                  role="slider"
+                  aria-valuemin={timeline.min}
+                  aria-valuemax={timeline.max}
+                  aria-valuenow={Math.round(timeline.current)}
+                  className="group relative flex h-6 cursor-pointer touch-none items-center select-none"
+                  onPointerDown={(event) => {
+                    event.preventDefault();
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                    scrubAnchorNowRef.current = nowTs;
+                    const hit = computePointerTimeline(event.currentTarget, event.clientX);
+                    setIsScrubbing(true);
+                    setScrubValue(hit.value);
+                    updateHoverVisuals(hit.pct, hit.label);
+                    bumpHud(false);
+                  }}
+                  onPointerMove={(event) => {
+                    const hit = computePointerTimeline(event.currentTarget, event.clientX);
+                    updateHoverVisuals(hit.pct, hit.label);
+                    if (isScrubbing) {
+                      setScrubValue(hit.value);
+                    }
+                    bumpHud(false);
+                  }}
+                  onPointerUp={(event) => {
+                    if (!isScrubbing) return;
+                    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                      event.currentTarget.releasePointerCapture(event.pointerId);
+                    }
+                    const hit = computePointerTimeline(event.currentTarget, event.clientX);
+                    void handleTimelineCommit(hit.value);
+                  }}
+                  onPointerCancel={() => {
+                    scrubAnchorNowRef.current = null;
+                    setIsScrubbing(false);
+                  }}
+                  onPointerLeave={() => {
+                    if (!isScrubbing) {
+                      if (hoverTooltipRef.current) hoverTooltipRef.current.style.opacity = '0';
+                      if (hoverLineRef.current) hoverLineRef.current.style.opacity = '0';
+                    }
                   }}
                 >
-                  {(() => {
-                    const ratio =
-                      timelineHoverRatio ??
-                      (timeline.current - timeline.min) / Math.max(1, timeline.max - timeline.min);
-                    const raw = timeline.min + ratio * (timeline.max - timeline.min);
-                    const value =
-                      timeline.kind === 'clock' ? Math.round(raw / 5) * 5 : raw;
-                    return timeline.kind === 'clock'
-                      ? formatClockWithSeconds(value)
-                      : formatDuration(value);
-                  })()}
+                  <div
+                    ref={hoverTooltipRef}
+                    className="pointer-events-none absolute -top-8 z-10 -translate-x-1/2 rounded-md bg-slate-950/95 px-2 py-1 font-mono text-[11px] font-semibold text-emerald-300 opacity-0 ring-1 ring-emerald-400/40"
+                    style={{ left: '0%' }}
+                  />
+                  <div
+                    ref={hoverLineRef}
+                    className="pointer-events-none absolute top-1/2 z-[1] h-3.5 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/80 opacity-0"
+                    style={{ left: '0%' }}
+                  />
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+                    <div
+                      className={`h-full rounded-full ${
+                        timeline.kind === 'clock'
+                          ? 'bg-gradient-to-r from-emerald-500 to-sky-400'
+                          : 'bg-gradient-to-r from-sky-500 to-indigo-400'
+                      }`}
+                      style={{ width: `${currentPct}%` }}
+                    />
+                  </div>
+                  <div
+                    className="pointer-events-none absolute top-1/2 z-[2] h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-sky-400 shadow-[0_0_12px_rgba(56,189,248,0.75)] transition-transform duration-100 group-hover:scale-125"
+                    style={{ left: `${currentPct}%` }}
+                  />
                 </div>
-              )}
-              {timelineHoverRatio !== null && (
-                <div
-                  className="pointer-events-none absolute top-1/2 z-[1] h-3 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/80"
-                  style={{ left: `${timelineHoverRatio * 100}%` }}
-                />
-              )}
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
-                <div
-                  className={`h-full rounded-full transition-all ${
-                    timeline.kind === 'clock'
-                      ? 'bg-gradient-to-r from-emerald-500 to-sky-400'
-                      : 'bg-gradient-to-r from-sky-500 to-indigo-400'
-                  }`}
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      Math.max(
-                        0,
-                        ((timeline.current - timeline.min) /
-                          Math.max(1, timeline.max - timeline.min)) *
-                          100,
-                      ),
-                    )}%`,
-                  }}
-                />
-              </div>
-              <input
-                type="range"
-                className="dvr-slider absolute inset-0 w-full"
-                min={timeline.min}
-                max={timeline.max}
-                step={timeline.kind === 'clock' ? 5 : 1}
-                value={Math.min(timeline.max, Math.max(timeline.min, timeline.current))}
-                onChange={(e) => {
-                  setIsScrubbing(true);
-                  setScrubValue(Number(e.target.value));
-                  bumpHud();
-                }}
-                onMouseUp={(e) =>
-                  void handleTimelineCommit(Number((e.target as HTMLInputElement).value))
-                }
-                onTouchEnd={(e) =>
-                  void handleTimelineCommit(Number((e.target as HTMLInputElement).value))
-                }
-              />
-            </div>
+              );
+            })()}
           </div>
         ) : (
           currentLiveProgram && (
@@ -1640,30 +1675,34 @@ export const VideoPlayerOverlay: React.FC = () => {
                   Ses & Altyazı
                 </button>
                 {showTracksMenu && (
-                  <div className="glass-panel absolute bottom-12 right-0 z-40 w-72 rounded-2xl p-3 text-xs shadow-2xl">
+                  <div className="glass-panel absolute bottom-12 right-0 z-40 w-80 rounded-2xl p-3 text-xs shadow-2xl">
                     <div className="mb-2 font-semibold text-sky-300">Ses Kanalları</div>
-                    <div className="mb-3 max-h-32 space-y-1 overflow-y-auto">
+                    <div className="mb-3 max-h-36 space-y-1 overflow-y-auto">
                       {audioTracks.length === 0 ? (
                         <p className="text-slate-400">Varsayılan ses akışı</p>
                       ) : (
-                        audioTracks.map((t) => (
-                          <button
-                            key={t.id}
-                            onClick={() => void playerEngine.selectAudioTrack(t.id)}
-                            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left ${
-                              t.selected
-                                ? 'bg-sky-500/25 font-semibold text-sky-200'
-                                : 'text-slate-300 hover:bg-white/10'
-                            }`}
-                          >
-                            <span>{t.title || t.lang || `Ses #${t.id}`}</span>
-                            {t.codec && (
-                              <span className="font-mono text-[10px] uppercase text-slate-400">
-                                {t.codec}
-                              </span>
-                            )}
-                          </button>
-                        ))
+                        audioTracks.map((t) => {
+                          const label = t.title || t.lang || `Ses #${t.id}`;
+                          return (
+                            <button
+                              key={t.id}
+                              onClick={() => void playerEngine.selectAudioTrack(t.id)}
+                              title={label}
+                              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left ${
+                                t.selected
+                                  ? 'bg-sky-500/25 font-semibold text-sky-200 ring-1 ring-sky-400/40'
+                                  : 'text-slate-300 hover:bg-white/10'
+                              }`}
+                            >
+                              <span className="min-w-0 truncate">{label}</span>
+                              {t.codec && (
+                                <span className="shrink-0 font-mono text-[10px] uppercase text-slate-400">
+                                  {t.codec}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })
                       )}
                     </div>
 
@@ -1676,26 +1715,34 @@ export const VideoPlayerOverlay: React.FC = () => {
                         + Dosya Ekle
                       </button>
                     </div>
-                    <div className="max-h-32 space-y-1 overflow-y-auto">
+                    <div className="max-h-36 space-y-1 overflow-y-auto">
                       <button
                         onClick={() => void playerEngine.selectSubtitleTrack('no')}
-                        className="w-full rounded-lg px-2.5 py-1.5 text-left text-slate-300 hover:bg-white/10"
+                        className={`w-full rounded-lg px-2.5 py-1.5 text-left ${
+                          !subTracks.some((t) => t.selected)
+                            ? 'bg-sky-500/25 font-semibold text-sky-200 ring-1 ring-sky-400/40'
+                            : 'text-slate-300 hover:bg-white/10'
+                        }`}
                       >
                         Altyazı Kapalı
                       </button>
-                      {subTracks.map((t) => (
-                        <button
-                          key={t.id}
-                          onClick={() => void playerEngine.selectSubtitleTrack(t.id)}
-                          className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left ${
-                            t.selected
-                              ? 'bg-sky-500/25 font-semibold text-sky-200'
-                              : 'text-slate-300 hover:bg-white/10'
-                          }`}
-                        >
-                          <span>{t.title || t.lang || `Altyazı #${t.id}`}</span>
-                        </button>
-                      ))}
+                      {subTracks.map((t) => {
+                        const label = t.title || t.lang || `Altyazı #${t.id}`;
+                        return (
+                          <button
+                            key={t.id}
+                            onClick={() => void playerEngine.selectSubtitleTrack(t.id)}
+                            title={label}
+                            className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left ${
+                              t.selected
+                                ? 'bg-sky-500/25 font-semibold text-sky-200 ring-1 ring-sky-400/40'
+                                : 'text-slate-300 hover:bg-white/10'
+                            }`}
+                          >
+                            <span className="min-w-0 truncate">{label}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 )}

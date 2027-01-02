@@ -166,6 +166,24 @@ export const api = {
   mpvSetProperty: (name: string, value: string) =>
     call<void>('mpv_set_property', { name, value }),
   mpvStop: () => call<void>('mpv_stop'),
+  streamBridgePrepare: (params: {
+    url: string;
+    userAgent?: string | null;
+    consumer: 'preview' | 'live';
+  }) =>
+    call<{
+      sessionId: number;
+      localUrl: string;
+      streamKind: 'ts' | 'hls';
+      reused: boolean;
+    }>('stream_bridge_prepare', {
+      url: params.url,
+      userAgent: params.userAgent ?? null,
+      consumer: params.consumer,
+    }),
+  streamBridgeReleasePreview: (sessionId?: number | null) =>
+    call<void>('stream_bridge_release_preview', { sessionId: sessionId ?? null }),
+  streamBridgeStop: () => call<void>('stream_bridge_stop'),
   appAudioMuted: () => call<boolean | null>('app_audio_muted'),
   setAppAudioMuted: (muted: boolean) => call<void>('set_app_audio_muted', { muted }),
   mpvGetState: (includeDetails = false) =>

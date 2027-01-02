@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import pkg from '../../package.json';
 import { api, isTauriRuntime } from '@/services/api';
 import { playerEngine, type PlayerSnapshot } from '@/player/engine';
 import type {
@@ -35,6 +36,8 @@ export type NavTab =
   | 'profiles'
   | 'settings';
 
+export const DEFAULT_FLUX_USER_AGENT = `Flux IPTV Player/${pkg.version}`;
+
 const DEFAULT_SETTINGS: AppSettings = {
   hwdec: 'auto-safe',
   deinterlace: false,
@@ -42,8 +45,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   timeshiftDiskCache: false,
   catchupPreBufferMin: 1,
   catchupPostBufferMin: 5,
-  defaultUserAgent:
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  defaultUserAgent: DEFAULT_FLUX_USER_AGENT,
   autoReconnect: true,
   volume: 85,
   recordingDir: null,
@@ -357,10 +359,17 @@ export const useAppStore = create<AppStore>((set, get) => ({
             next.buffering === state.player.buffering &&
             next.volume === state.player.volume &&
             next.muted === state.player.muted &&
+            next.speed === state.player.speed &&
+            next.deinterlace === state.player.deinterlace &&
+            next.aspectRatio === state.player.aspectRatio &&
+            next.tracks === state.player.tracks &&
             next.error === state.player.error &&
             next.stats.width === state.player.stats.width &&
             next.stats.height === state.player.stats.height &&
             next.stats.fps === state.player.stats.fps &&
+            next.stats.videoCodec === state.player.stats.videoCodec &&
+            next.stats.audioCodec === state.player.stats.audioCodec &&
+            next.stats.hwdecCurrent === state.player.stats.hwdecCurrent &&
             next.stats.cacheDurationSec === state.player.stats.cacheDurationSec &&
             next.stats.videoBitrateKbps === state.player.stats.videoBitrateKbps &&
             next.engine === state.player.engine
@@ -1064,8 +1073,22 @@ export const useAppStore = create<AppStore>((set, get) => ({
         .catch(() => {});
     }
 
+    let playUrl = channel.streamUrl;
+    if (isTauriRuntime()) {
+      try {
+        const bridged = await api.streamBridgePrepare({
+          url: channel.streamUrl,
+          userAgent: media.userAgent ?? null,
+          consumer: 'live',
+        });
+        playUrl = bridged.localUrl;
+      } catch {
+        // Fallback to direct stream URL if local bridge is unavailable
+      }
+    }
+
     await playerEngine.load({
-      url: channel.streamUrl,
+      url: playUrl,
       userAgent: media.userAgent,
       isLive: true,
       settings,
@@ -1092,8 +1115,22 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const { activeMedia, settings, player } = get();
     if (!activeMedia) return;
     const isLive = activeMedia.mode === 'live';
+    let playUrl = activeMedia.streamUrl;
+    if (isLive && isTauriRuntime()) {
+      try {
+        await api.streamBridgeStop();
+        const bridged = await api.streamBridgePrepare({
+          url: activeMedia.streamUrl,
+          userAgent: activeMedia.userAgent ?? null,
+          consumer: 'live',
+        });
+        playUrl = bridged.localUrl;
+      } catch {
+        // Fallback to direct URL
+      }
+    }
     await playerEngine.load({
-      url: activeMedia.streamUrl,
+      url: playUrl,
       userAgent: activeMedia.userAgent,
       startSec: !isLive && player.timePos > 5 ? player.timePos : activeMedia.resumeSec,
       isLive,
@@ -1160,10 +1197,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
       };
 
       set({ activeMedia: media, isPlayerOpen: true });
+      if (isTauriRuntime()) {
+        await api.streamBridgeStop().catch(() => {});
+      }
+      const isTsStream = !/\.m3u8(\?|$)/i.test(resolved.url);
       await playerEngine.load({
         url: resolved.url,
         userAgent: media.userAgent,
-        startSec: aligned.seekSec > 1 ? aligned.seekSec : undefined,
+        startSec: !isTsStream && aligned.seekSec > 1 ? aligned.seekSec : undefined,
         isLive: false,
         settings,
       });
@@ -1191,27 +1232,46 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
     const maxBackDays = Math.max(1, channel.catchupDays || 7);
     const earliestAllowed = now - maxBackDays * 86400;
-    const clampedStart = Math.max(earliestAllowed, Math.floor(targetUnixTs));
+    const rawClamped = Math.max(earliestAllowed, Math.min(now - 25, Math.floor(targetUnixTs)));
 
     const { channelEpg, settings, profiles, activeMedia, player } = get();
+    const profile = profiles.find((p) => p.id === channel.profileId);
+    const isXtreamMinuteBased =
+      (profile?.sourceType === 'xtream' && channel.tvArchive) ||
+      channel.catchupType?.toLowerCase() === 'xc';
+
+    // Xtream `/timeshift/.../YYYY-MM-DD:HH-mm/` has 1-minute resolution: snap to the nearest
+    // exact minute so the requested stream, server archive, and displayed clock stay 100% aligned.
+    const clampedStart = isXtreamMinuteBased
+      ? Math.max(
+          earliestAllowed,
+          Math.min(now - 60, Math.round(rawClamped / 60) * 60),
+        )
+      : rawClamped;
+
     const matchingProg =
       channelEpg.find((p) => p.startTs <= clampedStart && p.endTs > clampedStart) ?? null;
     const endTs = matchingProg
       ? Math.min(matchingProg.endTs, now)
       : Math.min(clampedStart + 7200, now);
 
-    const profile = profiles.find((p) => p.id === channel.profileId);
     const currentWindow = activeMedia?.catchupResolved;
+    const currentIsHls = Boolean(activeMedia?.streamUrl && /\.m3u8(\?|$)/i.test(activeMedia.streamUrl));
     if (
       activeMedia?.mode === 'catchup' &&
       activeMedia.channel?.id === channel.id &&
       currentWindow &&
-      player.duration > 5 &&
       clampedStart >= currentWindow.startTs &&
       clampedStart < currentWindow.endTs - 2
     ) {
       const offset = clampedStart - currentWindow.startTs;
-      if (offset <= player.duration + 2) {
+      const inLocalCache =
+        offset >= Math.max(0, player.timePos - 45) &&
+        offset <= player.timePos + Math.max(0, player.stats.cacheDurationSec - 2) &&
+        Math.abs(offset - player.timePos) <= 60;
+      // Only seek locally inside HLS streams or already-buffered RAM cache;
+      // on Xtream `.ts` pipes, always request a fresh server-side timeshift at the clicked minute.
+      if ((currentIsHls && player.duration > 5 && offset <= player.duration + 2) || inLocalCache) {
         await playerEngine.seekAbsolute(offset);
         return;
       }
@@ -1233,6 +1293,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         profile?.epgOffsetMinutes ?? 0,
       );
       const windowEnd = Math.max(clampedStart + 120, endTs);
+      const isTsStream = !/\.m3u8(\?|$)/i.test(resolved.url);
 
       const media: ActiveMedia = {
         mode: 'catchup',
@@ -1254,10 +1315,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
       };
 
       set({ activeMedia: media, isPlayerOpen: true });
+      if (isTauriRuntime()) {
+        await api.streamBridgeStop().catch(() => {});
+      }
       await playerEngine.load({
         url: resolved.url,
         userAgent: media.userAgent,
-        startSec: aligned.seekSec > 1 ? aligned.seekSec : undefined,
+        startSec: !isTsStream && aligned.seekSec > 1 ? aligned.seekSec : undefined,
         isLive: false,
         settings,
       });
@@ -1327,6 +1391,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
       selectedVod: null,
       selectedVodDetail: null,
     });
+    if (isTauriRuntime()) {
+      await api.streamBridgeStop().catch(() => {});
+    }
     await playerEngine.load({
       url: vod.streamUrl,
       userAgent: media.userAgent,
@@ -1366,6 +1433,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
     };
 
     set({ activeMedia: media, isPlayerOpen: true });
+    if (isTauriRuntime()) {
+      await api.streamBridgeStop().catch(() => {});
+    }
     await playerEngine.load({
       url: episode.streamUrl,
       userAgent: media.userAgent,
@@ -1426,8 +1496,25 @@ export const useAppStore = create<AppStore>((set, get) => ({
       userAgent: profile?.userAgent || settings.defaultUserAgent,
     };
     set({ activeMedia: media, isPlayerOpen: true });
+    let playUrl = wp.streamUrl;
+    if (isTauriRuntime()) {
+      if (wp.itemType === 'live') {
+        try {
+          const bridged = await api.streamBridgePrepare({
+            url: wp.streamUrl,
+            userAgent: media.userAgent ?? null,
+            consumer: 'live',
+          });
+          playUrl = bridged.localUrl;
+        } catch {
+          // Fallback
+        }
+      } else {
+        await api.streamBridgeStop().catch(() => {});
+      }
+    }
     await playerEngine.load({
-      url: wp.streamUrl,
+      url: playUrl,
       userAgent: media.userAgent,
       startSec: wp.positionSec > 10 ? wp.positionSec : 0,
       isLive: wp.itemType === 'live',
@@ -1475,7 +1562,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
       clearInterval(progressTimer);
       progressTimer = null;
     }
+    const closingMedia = get().activeMedia;
+    const activeTab = get().activeTab;
     await playerEngine.stop();
+    if (isTauriRuntime() && (closingMedia?.mode !== 'live' || activeTab !== 'live')) {
+      await api.streamBridgeStop().catch(() => {});
+    }
     set({
       isPlayerOpen: false,
       activeMedia: null,
@@ -1625,19 +1717,19 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   setPlayerVolume: async (volume) => {
     const clamped = Math.max(0, Math.min(130, Math.round(volume)));
-    await playerEngine.setVolume(clamped);
+    void playerEngine.setVolume(clamped);
     if (clamped > 0 && get().player.muted) {
-      await playerEngine.setMuted(false);
+      void playerEngine.setMuted(false);
     }
-    const next = { ...get().settings, volume: clamped };
-    set({ settings: next });
     if (volumeSaveTimer) clearTimeout(volumeSaveTimer);
     volumeSaveTimer = setTimeout(() => {
       volumeSaveTimer = null;
+      const next = { ...get().settings, volume: clamped };
+      set({ settings: next });
       if (isTauriRuntime()) {
-        void api.saveSettings(get().settings).catch(() => {});
+        void api.saveSettings(next).catch(() => {});
       }
-    }, 400);
+    }, 450);
   },
 
   setPlayerMuted: async (muted) => {

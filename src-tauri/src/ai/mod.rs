@@ -5,7 +5,7 @@ use crate::models::{
     AiAction, AiAssistantResponse, AiDailyHighlights, AiMediaInsight, AiRecommendation,
     AiTestResult, AppSettings, Channel, EpgProgram, SeriesItem, VodItem, WatchProgress,
 };
-use chrono::Utc;
+use chrono::{Datelike, Utc};
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -421,8 +421,19 @@ fn parse_turkish_intent(query: &str) -> ParsedQueryIntent {
     if min_rating.is_none() && (norm.contains("yuksek puan") || norm.contains("en iyi")) {
         min_rating = Some(7.0);
     }
-    if min_year.is_none() && (norm.contains("yeni cikan") || norm.contains("son cikan")) {
-        min_year = Some(2024);
+    if min_year.is_none()
+        && (norm.contains("yeni cikan") || norm.contains("son cikan") || norm.contains("guncel"))
+    {
+        min_year = Some((Utc::now().year() - 1).max(2024));
+    }
+    if volume_target.is_none() && has_volume_word {
+        if norm.contains("sessiz") || norm.contains("kapat") {
+            volume_target = Some(0.0);
+        } else if norm.contains("kis") || norm.contains("azalt") {
+            volume_target = Some(30.0);
+        } else if norm.contains("fulle") || norm.contains("son ses") || norm.contains("maksimum") {
+            volume_target = Some(100.0);
+        }
     }
 
     let wants_sports = norm.contains("mac")
@@ -464,8 +475,26 @@ fn parse_turkish_intent(query: &str) -> ParsedQueryIntent {
         .collect();
 
     // Natural paraphrases the keyword parser would otherwise miss.
-    if norm.contains("komik") && !tokens.iter().any(|token| token == "komedi") {
+    if (norm.contains("komik") || norm.contains("eglenceli") || norm.contains("kafa dagit"))
+        && !tokens.iter().any(|token| token == "komedi")
+    {
         tokens.push("komedi".to_string());
+    }
+    if (norm.contains("aglatan") || norm.contains("duygusal") || norm.contains("huzunlu"))
+        && !tokens.iter().any(|token| token == "dram")
+    {
+        tokens.push("dram".to_string());
+    }
+    if (norm.contains("heyecanli") || norm.contains("tempolu"))
+        && !tokens.iter().any(|token| token == "aksiyon")
+    {
+        tokens.push("aksiyon".to_string());
+        tokens.push("gerilim".to_string());
+    }
+    if (norm.contains("korkunc") || norm.contains("urkutucu"))
+        && !tokens.iter().any(|token| token == "korku")
+    {
+        tokens.push("korku".to_string());
     }
     if (norm.contains("cocuk") || norm.contains("ailece"))
         && !tokens.iter().any(|token| token == "aile")
@@ -524,21 +553,37 @@ fn expand_semantic_terms(tokens: &[String], wants_sports: bool) -> Vec<String> {
         ("action", &["aksiyon"]),
         ("komedi", &["comedy"]),
         ("comedy", &["komedi"]),
-        ("gerilim", &["thriller", "suspense"]),
+        ("gerilim", &["thriller", "suspense", "gizem"]),
         ("thriller", &["gerilim"]),
+        ("gizem", &["mystery", "gerilim", "thriller"]),
         ("korku", &["horror"]),
         ("horror", &["korku"]),
         ("bilim", &["sci-fi", "science fiction", "bilim kurgu"]),
         ("bilimkurgu", &["sci-fi", "science fiction", "bilim kurgu"]),
         ("scifi", &["bilim kurgu", "sci-fi"]),
+        ("uzay", &["sci-fi", "science fiction", "bilim kurgu", "space"]),
         ("fantastik", &["fantasy"]),
         ("macera", &["adventure"]),
         ("animasyon", &["animation", "anime"]),
+        ("anime", &["animasyon", "animation"]),
         ("cizgi", &["animasyon", "animation", "cocuk"]),
         ("belgesel", &["documentary"]),
         ("romantik", &["romance", "ask"]),
         ("ask", &["romantik", "romance"]),
         ("savas", &["war"]),
+        ("tarih", &["history", "historical", "savas", "belgesel"]),
+        ("tarihi", &["history", "historical", "savas", "tarih"]),
+        ("biyografi", &["biography", "dram", "drama"]),
+        ("muzik", &["music", "musical"]),
+        ("muzikal", &["musical", "music"]),
+        ("western", &["kovboy"]),
+        ("kovboy", &["western"]),
+        ("zombi", &["zombie", "korku", "horror"]),
+        ("vampir", &["vampire", "korku", "fantastik"]),
+        ("yerli", &["turk", "turkiye"]),
+        ("kore", &["korea", "korean", "asya"]),
+        ("4k", &["uhd", "2160p"]),
+        ("uhd", &["4k", "2160p"]),
         ("suc", &["crime", "polisiye", "mystery"]),
         ("polisiye", &["crime", "suc", "detective"]),
         ("aile", &["family"]),
@@ -830,6 +875,11 @@ pub async fn run_assistant_query(
     }
 
     let history: Vec<WatchProgress> = db.list_continue_watching(profile_id, None).unwrap_or_default();
+    let watched_titles: HashSet<String> = history
+        .iter()
+        .filter(|h| h.item_type != "live" && h.duration_sec > 60.0 && (h.position_sec / h.duration_sec) >= 0.85)
+        .map(|h| clean_dedup_name(&clean_media_title(&h.title)))
+        .collect();
 
     // Build lookup maps for zero-hallucination grounding
     let mut live_map: HashMap<String, (&Channel, &Option<EpgProgram>, &Option<String>)> = HashMap::new();
@@ -921,7 +971,20 @@ pub async fn run_assistant_query(
                 0
             };
             let year_bonus = if y >= 2024 { 5 } else if y >= 2020 { 2 } else { 0 };
-            (text_sc, text_sc + realistic_rating_bonus + year_bonus, reason, v, cn)
+            let watched_penalty = if !has_specific_query
+                && watched_titles.contains(&clean_dedup_name(&clean_media_title(&v.name)))
+            {
+                -18
+            } else {
+                0
+            };
+            (
+                text_sc,
+                text_sc + realistic_rating_bonus + year_bonus + watched_penalty,
+                reason,
+                v,
+                cn,
+            )
         })
         .filter(|(text_sc, _, _, _, _)| !has_specific_query || *text_sc > 0)
         .collect();
@@ -1291,14 +1354,26 @@ En fazla 8 öneri ver ve aynı isimli içeriği tekrar etme. Kullanıcı açık�
     } else if action.is_some() {
         format!("'{}' başlatılıyor...", recs[0].name)
     } else if has_specific_query {
+        if intent.wants_sports {
+            format!(
+                "Canlı spor yayınları taranarak en alakalı {} kanal bulundu.",
+                recs.len()
+            )
+        } else {
+            format!(
+                "Kataloğunuzda '{}' için en uygun {} içerik seçildi.",
+                query.trim(),
+                recs.len()
+            )
+        }
+    } else if !history.is_empty() {
         format!(
-            "Tüm kataloğunuz taranarak '{}' için en ilgili {} sonuç bulundu.",
-            query.trim(),
+            "İzleme geçmişiniz ve puanlara göre kataloğunuzdan {} öne çıkan içerik seçildi.",
             recs.len()
         )
     } else {
         format!(
-            "Kataloğunuzdan öne çıkan {} içerik seçildi. (Doğal sohbet ve derin analiz için Ayarlar → Yapay Zeka'dan ücretsiz Gemini veya yerel Ollama bağlayabilirsiniz.)",
+            "Kataloğunuzdan puan ve güncelliğe göre öne çıkan {} içerik seçildi.",
             recs.len()
         )
     };
@@ -1349,10 +1424,10 @@ fn apply_llm_intent(intent: &mut ParsedQueryIntent, llm: local_llm::LlmQueryInte
         }
         _ => {}
     }
-    if llm.min_year.is_some() {
+    if intent.min_year.is_none() && llm.min_year.is_some() {
         intent.min_year = llm.min_year;
     }
-    if llm.min_rating.is_some() {
+    if intent.min_rating.is_none() && llm.min_rating.is_some() {
         intent.min_rating = llm.min_rating;
     }
     // The model often marks ordinary searches as play. Only the user's own
@@ -1424,100 +1499,6 @@ fn text_overlap_ratio(a: &str, b: &str) -> f64 {
     }
     let inter = wa.intersection(&wb).count() as f64;
     inter / (wa.len().min(wb.len()) as f64)
-}
-
-async fn fetch_wikipedia_context(title: &str) -> Option<String> {
-    let clean = clean_media_title(title);
-    if clean.len() < 3 {
-        return None;
-    }
-    let client = Client::builder()
-        .timeout(Duration::from_secs(4))
-        .user_agent("FluxIPTVPlayer/1.0 (https://fluxiptv.local)")
-        .build()
-        .ok()?;
-
-    let clean_norm = normalize_turkish(&clean);
-    let title_words: Vec<&str> = clean_norm
-        .split_whitespace()
-        .filter(|w| w.len() >= 3 && w.parse::<u32>().is_err())
-        .collect();
-    if title_words.is_empty() {
-        return None;
-    }
-
-    for lang in ["tr", "en"] {
-        let search_url = format!("https://{}.wikipedia.org/w/api.php", lang);
-        let resp = match client
-            .get(&search_url)
-            .query(&[
-                ("action", "query"),
-                ("list", "search"),
-                ("srsearch", clean.as_str()),
-                ("srlimit", "3"),
-                ("format", "json"),
-                ("utf8", "1"),
-            ])
-            .send()
-            .await
-        {
-            Ok(r) if r.status().is_success() => r,
-            _ => continue,
-        };
-        let val: Value = match resp.json().await {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-        let hits = match val["query"]["search"].as_array() {
-            Some(arr) => arr,
-            None => continue,
-        };
-        let best_title = hits.iter().find_map(|h| {
-            let page_title = h["title"].as_str()?;
-            let pt_norm = normalize_turkish(page_title);
-            let matched = title_words.iter().filter(|w| pt_norm.contains(**w)).count();
-            if matched * 2 >= title_words.len() {
-                Some(page_title.to_string())
-            } else {
-                None
-            }
-        });
-
-        if let Some(page_title) = best_title {
-            let mut summary_url = match url::Url::parse(&format!(
-                "https://{}.wikipedia.org/api/rest_v1/page/summary/",
-                lang
-            )) {
-                Ok(u) => u,
-                Err(_) => continue,
-            };
-            if let Ok(mut segs) = summary_url.path_segments_mut() {
-                segs.pop_if_empty().push(&page_title);
-            }
-            if let Ok(sresp) = client.get(summary_url).send().await {
-                if sresp.status().is_success() {
-                    if let Ok(sval) = sresp.json::<Value>().await {
-                        if let Some(extract) = sval["extract"].as_str() {
-                            let trimmed = extract.trim();
-                            if trimmed.len() >= 60 {
-                                // Keep first 2 concise sentences
-                                let short: String = trimmed
-                                    .split_inclusive(&['.', '!', '?'][..])
-                                    .take(2)
-                                    .collect::<String>()
-                                    .trim()
-                                    .to_string();
-                                if !short.is_empty() {
-                                    return Some(short);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    None
 }
 
 fn find_similar_in_catalog(
@@ -1810,6 +1791,85 @@ Yanıtı SADECE şu JSON formatında ver: \
                     let _ = db.set_ai_cache(&cache_key, &s);
                 }
                 return Ok(insight);
+            }
+        }
+    }
+
+    // If no remote AI is configured but the local 1.5B Turkish model is ready, generate
+    // a genuine spoiler-free Turkish critic insight locally and cache it for 14 days.
+    let local_provider = settings.ai_provider == "local" || settings.ai_provider.trim().is_empty();
+    if local_provider && local_llm::using_turkish_model() && local_llm::status().ready {
+        let local_system = "Sen kısa ve özgün Türkçe sinema yorumcususun. \
+Verilen existingPlot metnini kopyalamadan yalnızca şu JSON şemasını döndür: \
+{\"summary\":\"Atmosfer ve tempo hakkında spoiler'sız 2 cümle Türkçe yorum\",\
+\"moodTags\":[\"3 kısa etiket\"],\
+\"audience\":\"Kimler sever? (1 kısa cümle)\",\
+\"watchMoment\":\"Ne zaman izlenir? (1 kısa cümle)\",\
+\"highlight\":\"En güçlü yönü (1 kısa cümle)\"}";
+        let local_user = json!({
+            "title": clean_media_title(title),
+            "kind": if kind == "series" { "Dizi" } else { "Film" },
+            "year": year.unwrap_or(""),
+            "genre": genre.unwrap_or(""),
+            "rating": rating.unwrap_or(""),
+            "director": director.unwrap_or(""),
+            "duration": duration.unwrap_or(""),
+            "existingPlot": existing_plot.unwrap_or("").chars().take(280).collect::<String>()
+        })
+        .to_string();
+
+        if let Ok(Some(raw)) = tokio::time::timeout(
+            Duration::from_millis(local_llm::query_budget_ms()),
+            local_llm::complete_json(local_system, &local_user, 220),
+        )
+        .await
+        {
+            if let Some(json_str) = extract_json_object(&raw) {
+                if let Ok(p) = serde_json::from_str::<LlmInsightPayload>(&json_str) {
+                    let summary = p.summary.unwrap_or_default().trim().to_string();
+                    let plot_copied = existing_plot
+                        .map(|ep| text_overlap_ratio(&summary, ep) > 0.65)
+                        .unwrap_or(false);
+                    if summary.chars().count() >= 35 && !plot_copied {
+                        let tags: Vec<String> = p
+                            .mood_tags_camel
+                            .or(p.mood_tags)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|t| t.trim().to_string())
+                            .filter(|t| t.chars().count() >= 2 && t.chars().count() <= 28)
+                            .take(4)
+                            .collect();
+                        let insight = AiMediaInsight {
+                            summary,
+                            mood_tags: if tags.is_empty() {
+                                vec!["Sinematik".to_string(), "Önerilen".to_string()]
+                            } else {
+                                tags
+                            },
+                            audience: p
+                                .audience
+                                .filter(|s| s.trim().len() >= 10)
+                                .unwrap_or_else(|| "Türün meraklıları için keyifli bir seçim.".to_string()),
+                            highlight: p
+                                .highlight
+                                .filter(|s| s.trim().len() >= 10)
+                                .unwrap_or_else(|| "Atmosferi ve temposuyla öne çıkıyor.".to_string()),
+                            watch_moment: p
+                                .watch_moment_camel
+                                .or(p.watch_moment)
+                                .filter(|s| s.trim().len() >= 10)
+                                .unwrap_or_else(|| "Akşam saatlerinde keyifle izlenebilir.".to_string()),
+                            similar_items: similar_items.clone(),
+                            engine_label: local_llm::active_model_label(),
+                            cached: false,
+                        };
+                        if let Ok(s) = serde_json::to_string(&insight) {
+                            let _ = db.set_ai_cache(&cache_key, &s);
+                        }
+                        return Ok(insight);
+                    }
+                }
             }
         }
     }
@@ -2985,5 +3045,20 @@ mod tests {
         assert_eq!(res.recommendations.len(), 1, "{:?}", res.recommendations.iter().map(|r| &r.name).collect::<Vec<_>>());
         assert_eq!(res.recommendations[0].name, "Akbaba Kahramanlar Efsanesi (2025)");
         assert!(res.action.is_none());
+    }
+
+    #[test]
+    fn parses_turkish_mood_and_volume_shortcuts() {
+        let mood = parse_turkish_intent("ağlatan duygusal bir yerli film öner");
+        assert!(mood.wants_vod);
+        assert!(mood.tokens.contains(&"dram".to_string()));
+        let expanded = expand_semantic_terms(&mood.tokens, false);
+        assert!(expanded.contains(&"drama".to_string()));
+        assert!(expanded.contains(&"turk".to_string()));
+
+        let quiet = parse_turkish_intent("sesi kıs");
+        assert_eq!(quiet.volume_target, Some(30.0));
+        let mute = parse_turkish_intent("sesi sessize al");
+        assert_eq!(mute.volume_target, Some(0.0));
     }
 }

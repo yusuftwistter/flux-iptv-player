@@ -61,6 +61,8 @@ pub struct XtreamAccountInfo {
     pub active_cons: Option<String>,
     pub max_connections: Option<String>,
     pub server_timezone: Option<String>,
+    #[serde(default)]
+    pub server_utc_offset_sec: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -379,7 +381,7 @@ impl Default for AppSettings {
             timeshift_disk_cache: false,
             catchup_pre_buffer_min: 1,
             catchup_post_buffer_min: 5,
-            default_user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".to_string(),
+            default_user_agent: crate::stream_bridge::DEFAULT_FLUX_USER_AGENT.to_string(),
             auto_reconnect: true,
             volume: 85.0,
             recording_dir: None,

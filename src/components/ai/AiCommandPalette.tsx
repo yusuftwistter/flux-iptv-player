@@ -51,23 +51,25 @@ export const AiCommandPalette: React.FC = () => {
   useEffect(() => {
     if (!isAiPaletteOpen || !localProvider) return;
     let cancelled = false;
-    const refresh = async () => {
+    let timer: number | null = null;
+    const poll = async (first: boolean) => {
       try {
-        const status = await api.localLlmPrepare();
-        if (!cancelled) setLocalStatus(status);
+        const status = first ? await api.localLlmPrepare() : await api.localLlmStatus();
+        if (cancelled) return;
+        setLocalStatus(status);
+        // Only keep polling while downloading or warming up into memory.
+        const stillBusy = status.downloading || (status.ready && !status.loaded);
+        if (stillBusy) {
+          timer = window.setTimeout(() => void poll(false), 1200);
+        }
       } catch {
         if (!cancelled) setLocalStatus(null);
       }
     };
-    void refresh();
-    const timer = window.setInterval(() => {
-      void api.localLlmStatus().then((status) => {
-        if (!cancelled) setLocalStatus(status);
-      }).catch(() => undefined);
-    }, 1000);
+    void poll(true);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      if (timer !== null) window.clearTimeout(timer);
     };
   }, [isAiPaletteOpen, localProvider]);
 
@@ -133,7 +135,7 @@ export const AiCommandPalette: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-start justify-center bg-black/70 px-4 pt-16 backdrop-blur-md"
+      className="fixed inset-0 z-[70] flex items-start justify-center bg-black/75 px-4 pt-16"
       onClick={() => setAiPaletteOpen(false)}
     >
       <div
@@ -237,7 +239,17 @@ export const AiCommandPalette: React.FC = () => {
                 rehberini aç&quot; gibi kontrol komutlarını da yazabilirsiniz.
               </p>
               {localProvider && localStatus && (
-                <p className="mt-2 text-[11px] leading-relaxed text-slate-400">{localStatus.message}</p>
+                <div className="mt-3 space-y-1.5">
+                  <p className="text-[11px] leading-relaxed text-slate-400">{localStatus.message}</p>
+                  {localStatus.downloading && (
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-sky-500 to-violet-500 transition-all duration-300"
+                        style={{ width: `${Math.max(4, Math.round(localStatus.progress * 100))}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           )}

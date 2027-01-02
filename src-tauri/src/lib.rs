@@ -5,6 +5,7 @@ pub mod db;
 pub mod models;
 pub mod mpv;
 pub mod parsers;
+pub mod stream_bridge;
 pub mod system_audio;
 pub mod updater;
 pub mod xtream;
@@ -146,6 +147,23 @@ fn resolve_linux_app_id() -> String {
 }
 
 #[cfg(target_os = "linux")]
+fn configure_linux_gpu_env() {
+    // Proprietary NVIDIA drivers on Wayland can show blank/stuttering WebKitGTK DMA-BUF surfaces.
+    // Enable the safe fallback automatically only on NVIDIA + Wayland without touching Intel/AMD.
+    let on_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some()
+        || std::env::var("XDG_SESSION_TYPE")
+            .map(|v| v.eq_ignore_ascii_case("wayland"))
+            .unwrap_or(false);
+    if !on_wayland {
+        return;
+    }
+    let has_nvidia_driver = std::path::Path::new("/proc/driver/nvidia/version").exists();
+    if has_nvidia_driver && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn configure_linux_app_id() {
     let app_id = resolve_linux_app_id();
     gtk::glib::set_prgname(Some(&app_id));
@@ -166,7 +184,10 @@ pub fn run() {
     #[cfg(target_os = "windows")]
     setup_windows_libmpv();
     #[cfg(target_os = "linux")]
-    configure_linux_app_id();
+    {
+        configure_linux_gpu_env();
+        configure_linux_app_id();
+    }
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -255,6 +276,9 @@ pub fn run() {
             commands::mpv_get_state,
             commands::mpv_start_recording,
             commands::mpv_stop_recording,
+            commands::stream_bridge_prepare,
+            commands::stream_bridge_release_preview,
+            commands::stream_bridge_stop,
             commands::toggle_favorite,
             commands::toggle_watched,
             commands::set_category_hidden,

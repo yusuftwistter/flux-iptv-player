@@ -43,7 +43,7 @@ export function useSystemAudioMute(enabled = true): {
     };
 
     read();
-    const timer = window.setInterval(read, 1200);
+    const timer = window.setInterval(read, 4000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);

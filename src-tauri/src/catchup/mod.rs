@@ -49,7 +49,8 @@ pub fn resolve_catchup_url(
             "ts"
         };
 
-        let url = build_xtream_timeshift_url(
+        let server_tz_offset = resolve_server_utc_offset_sec(profile, effective_start);
+        let url = build_xtream_timeshift_url_with_tz(
             server,
             user,
             pass,
@@ -57,6 +58,7 @@ pub fn resolve_catchup_url(
             ext,
             effective_start,
             duration_sec,
+            server_tz_offset,
             profile.epg_offset_minutes,
         );
 
@@ -98,10 +100,11 @@ pub fn resolve_catchup_url(
         "flussonic" | "flussonic-hls" | "flussonic-ts" | "fs" => {
             build_flussonic_url(&channel.stream_url, effective_start, duration_sec, &mode)
         }
-        "xc" => build_xc_from_live_url(
+        "xc" => build_xc_from_live_url_with_tz(
             &channel.stream_url,
             effective_start,
             duration_sec,
+            resolve_server_utc_offset_sec(profile, effective_start),
             profile.epg_offset_minutes,
         )?,
         "shift" | _ => {
@@ -120,6 +123,149 @@ pub fn resolve_catchup_url(
     })
 }
 
+/// Compute the Xtream server's UTC offset in seconds so `/timeshift/{YYYY-MM-DD:HH-mm}`
+/// matches the server's PHP timezone (e.g. `Europe/Istanbul` = +10800s, `Europe/Berlin` = +3600/+7200s).
+pub fn resolve_server_utc_offset_sec(profile: &Profile, at_ts: i64) -> i64 {
+    if let Some(acct) = profile.account_info.as_ref() {
+        if let Some(exact) = acct.server_utc_offset_sec {
+            return exact;
+        }
+        if let Some(tz) = acct.server_timezone.as_deref() {
+            if let Some(off) = iana_timezone_offset_sec(tz, at_ts) {
+                return off;
+            }
+        }
+    }
+    0
+}
+
+fn is_eu_dst(utc_ts: i64) -> bool {
+    let Some(dt) = DateTime::<Utc>::from_timestamp(utc_ts, 0) else {
+        return false;
+    };
+    let month = dt.month();
+    if !(3..=10).contains(&month) {
+        return false;
+    }
+    if (4..=9).contains(&month) {
+        return true;
+    }
+    // EU DST transitions at 01:00 UTC on the last Sunday of March and October.
+    let year = dt.year();
+    let last_sunday = |m: u32| -> i64 {
+        let mut day = 31u32;
+        loop {
+            if let Some(d) = chrono::NaiveDate::from_ymd_opt(year, m, day) {
+                if d.weekday() == chrono::Weekday::Sun {
+                    return d.and_hms_opt(1, 0, 0).unwrap().and_utc().timestamp();
+                }
+            }
+            day -= 1;
+        }
+    };
+    if month == 3 {
+        utc_ts >= last_sunday(3)
+    } else {
+        utc_ts < last_sunday(10)
+    }
+}
+
+fn is_us_dst(utc_ts: i64, std_offset_hours: i64) -> bool {
+    let Some(dt) = DateTime::<Utc>::from_timestamp(utc_ts, 0) else {
+        return false;
+    };
+    let month = dt.month();
+    if !(3..=11).contains(&month) {
+        return false;
+    }
+    if (4..=10).contains(&month) {
+        return true;
+    }
+    let year = dt.year();
+    let nth_sunday = |m: u32, n: u32| -> i64 {
+        let mut count = 0u32;
+        for day in 1..=31 {
+            if let Some(d) = chrono::NaiveDate::from_ymd_opt(year, m, day) {
+                if d.weekday() == chrono::Weekday::Sun {
+                    count += 1;
+                    if count == n {
+                        // 02:00 local standard time -> UTC
+                        return d.and_hms_opt(2, 0, 0).unwrap().and_utc().timestamp()
+                            - std_offset_hours * 3600;
+                    }
+                }
+            }
+        }
+        0
+    };
+    if month == 3 {
+        utc_ts >= nth_sunday(3, 2)
+    } else {
+        utc_ts < nth_sunday(11, 1)
+    }
+}
+
+pub fn iana_timezone_offset_sec(tz: &str, utc_ts: i64) -> Option<i64> {
+    let clean = tz.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let lower = clean.to_ascii_lowercase();
+    let eu = || if is_eu_dst(utc_ts) { 3600 } else { 0 };
+
+    match lower.as_str() {
+        "utc" | "etc/utc" | "gmt" | "etc/gmt" | "etc/gmt+0" | "etc/gmt-0" => return Some(0),
+        "europe/istanbul" | "asia/istanbul" | "turkey" | "europe/moscow" | "europe/minsk"
+        | "asia/riyadh" | "asia/baghdad" | "asia/qatar" => return Some(3 * 3600),
+        "asia/dubai" | "asia/baku" | "asia/tbilisi" => return Some(4 * 3600),
+        "europe/london" | "europe/dublin" | "europe/lisbon" => return Some(eu()),
+        "europe/berlin" | "europe/paris" | "europe/amsterdam" | "europe/brussels"
+        | "europe/rome" | "europe/madrid" | "europe/vienna" | "europe/warsaw"
+        | "europe/zurich" | "europe/stockholm" | "europe/oslo" | "europe/copenhagen"
+        | "europe/prague" | "europe/budapest" | "europe/belgrade" | "europe/zagreb"
+        | "cet" => return Some(3600 + eu()),
+        "europe/athens" | "europe/bucharest" | "europe/sofia" | "europe/helsinki"
+        | "europe/kiev" | "europe/kyiv" | "europe/riga" | "europe/tallinn"
+        | "europe/vilnius" | "asia/nicosia" | "eet" => return Some(2 * 3600 + eu()),
+        "america/new_york" | "america/toronto" | "us/eastern" => {
+            return Some(-5 * 3600 + if is_us_dst(utc_ts, -5) { 3600 } else { 0 });
+        }
+        "america/chicago" | "us/central" => {
+            return Some(-6 * 3600 + if is_us_dst(utc_ts, -6) { 3600 } else { 0 });
+        }
+        "america/denver" | "us/mountain" => {
+            return Some(-7 * 3600 + if is_us_dst(utc_ts, -7) { 3600 } else { 0 });
+        }
+        "america/los_angeles" | "us/pacific" => {
+            return Some(-8 * 3600 + if is_us_dst(utc_ts, -8) { 3600 } else { 0 });
+        }
+        _ => {}
+    }
+
+    // Handle POSIX Etc/GMT-3 (= UTC+3) and Etc/GMT+5 (= UTC-5)
+    if let Some(rest) = lower.strip_prefix("etc/gmt") {
+        if let Ok(hours) = rest.parse::<i64>() {
+            return Some(-hours * 3600);
+        }
+    }
+    // Handle numeric offsets like "+03:00", "-0500", "+3"
+    if clean.starts_with('+') || clean.starts_with('-') {
+        let sign = if clean.starts_with('-') { -1 } else { 1 };
+        let body = &clean[1..];
+        let (h_str, m_str) = if let Some((h, m)) = body.split_once(':') {
+            (h, m)
+        } else if body.len() == 4 {
+            (&body[..2], &body[2..])
+        } else {
+            (body, "0")
+        };
+        if let (Ok(h), Ok(m)) = (h_str.parse::<i64>(), m_str.parse::<i64>()) {
+            return Some(sign * (h * 3600 + m * 60));
+        }
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_xtream_timeshift_url(
     server: &str,
@@ -131,8 +277,33 @@ pub fn build_xtream_timeshift_url(
     duration_sec: i64,
     offset_minutes: i64,
 ) -> String {
+    build_xtream_timeshift_url_with_tz(
+        server,
+        username,
+        password,
+        stream_id,
+        ext,
+        start_ts,
+        duration_sec,
+        0,
+        offset_minutes,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_xtream_timeshift_url_with_tz(
+    server: &str,
+    username: &str,
+    password: &str,
+    stream_id: &str,
+    ext: &str,
+    start_ts: i64,
+    duration_sec: i64,
+    server_utc_offset_sec: i64,
+    offset_minutes: i64,
+) -> String {
     let duration_min = ((duration_sec + 59) / 60).max(1);
-    let adjusted_ts = start_ts + (offset_minutes * 60);
+    let adjusted_ts = start_ts + server_utc_offset_sec + (offset_minutes * 60);
     let dt = DateTime::<Utc>::from_timestamp(adjusted_ts, 0)
         .unwrap_or_else(Utc::now);
     let formatted = format!(
@@ -243,6 +414,16 @@ pub fn build_xc_from_live_url(
     duration_sec: i64,
     offset_minutes: i64,
 ) -> Result<String, String> {
+    build_xc_from_live_url_with_tz(live_url, start_ts, duration_sec, 0, offset_minutes)
+}
+
+pub fn build_xc_from_live_url_with_tz(
+    live_url: &str,
+    start_ts: i64,
+    duration_sec: i64,
+    server_utc_offset_sec: i64,
+    offset_minutes: i64,
+) -> Result<String, String> {
     let parsed = Url::parse(live_url).map_err(|_| "Geçersiz canlı yayın adresi (URL).".to_string())?;
     let origin = format!(
         "{}://{}{}",
@@ -271,7 +452,7 @@ pub fn build_xc_from_live_url(
         .rsplit_once('.')
         .unwrap_or((file, "ts"));
 
-    Ok(build_xtream_timeshift_url(
+    Ok(build_xtream_timeshift_url_with_tz(
         &origin,
         user,
         pass,
@@ -279,6 +460,7 @@ pub fn build_xc_from_live_url(
         ext,
         start_ts,
         duration_sec,
+        server_utc_offset_sec,
         offset_minutes,
     ))
 }
@@ -420,5 +602,31 @@ mod tests {
 
         assert_eq!(buffered.start_ts, start - 60);
         assert_eq!(exact.start_ts, start);
+    }
+
+    #[test]
+    fn xtream_timeshift_respects_server_timezone() {
+        let mut settings = AppSettings::default();
+        settings.catchup_pre_buffer_min = 0;
+        settings.catchup_post_buffer_min = 0;
+        let mut profile = mock_profile("xtream");
+        profile.account_info = Some(crate::models::XtreamAccountInfo {
+            status: "Active".into(),
+            exp_date: None,
+            is_trial: None,
+            active_cons: None,
+            max_connections: None,
+            server_timezone: Some("Europe/Istanbul".into()),
+            server_utc_offset_sec: None,
+        });
+        let ch = mock_channel(None, None, "http://tv.example.com:8080/live/demo/secret/4421.ts");
+        // 2025-01-01 07:30:00 UTC == 10:30:00 Europe/Istanbul
+        let start = 1735716600;
+        let end = start + 3600;
+        let res = resolve_catchup_url(&profile, &ch, &settings, start, end, 0, true).unwrap();
+        assert_eq!(
+            res.url,
+            "http://tv.example.com:8080/timeshift/demo/secret/60/2025-01-01:10-30/4421.ts"
+        );
     }
 }

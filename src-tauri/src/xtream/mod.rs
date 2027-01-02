@@ -170,19 +170,13 @@ impl XtreamClient {
             .trim()
             .to_string();
 
-        let ua = if profile.user_agent.trim().is_empty()
-            || profile.user_agent.starts_with("FluxIPTV")
-        {
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        } else {
-            profile.user_agent.trim()
-        };
+        let ua = crate::stream_bridge::resolve_effective_user_agent(Some(&profile.user_agent));
 
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static("*/*"));
 
         let http = Client::builder()
-            .user_agent(ua)
+            .user_agent(&ua)
             .default_headers(headers.clone())
             .http1_only()
             .redirect(reqwest::redirect::Policy::limited(10))
@@ -194,7 +188,7 @@ impl XtreamClient {
 
         // Fast probe client (5s connect timeout) used during smart port/protocol fallback
         let fast_http = Client::builder()
-            .user_agent(ua)
+            .user_agent(&ua)
             .default_headers(headers)
             .http1_only()
             .redirect(reqwest::redirect::Policy::limited(10))
@@ -321,6 +315,18 @@ impl XtreamClient {
             return Err("Xtream kimlik doğrulama başarısız (kullanıcı adı veya şifre hatalı).".into());
         }
         let server_info = val.get("server_info");
+        let server_utc_offset_sec = server_info.and_then(|s| {
+            let ts_now = json_i64(s, "timestamp_now");
+            let time_now = json_str(s, "time_now")?;
+            if ts_now <= 0 {
+                return None;
+            }
+            let naive =
+                chrono::NaiveDateTime::parse_from_str(time_now.trim(), "%Y-%m-%d %H:%M:%S").ok()?;
+            let diff = naive.and_utc().timestamp() - ts_now;
+            let rounded = ((diff + if diff >= 0 { 450 } else { -450 }) / 900) * 900;
+            (-12 * 3600..=14 * 3600).contains(&rounded).then_some(rounded)
+        });
         Ok(XtreamAccountInfo {
             status: json_str(user_info, "status").unwrap_or_else(|| "Active".into()),
             exp_date: json_str(user_info, "exp_date"),
@@ -328,6 +334,7 @@ impl XtreamClient {
             active_cons: json_str(user_info, "active_cons"),
             max_connections: json_str(user_info, "max_connections"),
             server_timezone: server_info.and_then(|s| json_str(s, "timezone")),
+            server_utc_offset_sec,
         })
     }
 

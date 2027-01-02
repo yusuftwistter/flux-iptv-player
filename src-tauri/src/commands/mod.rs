@@ -172,16 +172,10 @@ async fn sync_m3u_url_profile(
         });
     }
 
-    let ua = if profile.user_agent.trim().is_empty()
-        || profile.user_agent.starts_with("FluxIPTV")
-    {
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    } else {
-        profile.user_agent.trim()
-    };
+    let ua = crate::stream_bridge::resolve_effective_user_agent(Some(&profile.user_agent));
 
     let http = Client::builder()
-        .user_agent(ua)
+        .user_agent(&ua)
         .http1_only()
         .timeout(Duration::from_secs(90))
         .connect_timeout(Duration::from_secs(20))
@@ -274,16 +268,10 @@ pub async fn sync_epg(
         })
         .ok_or("EPG (XMLTV) URL bulunamadı")?;
 
-    let ua = if profile.user_agent.trim().is_empty()
-        || profile.user_agent.starts_with("FluxIPTV")
-    {
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    } else {
-        profile.user_agent.trim()
-    };
+    let ua = crate::stream_bridge::resolve_effective_user_agent(Some(&profile.user_agent));
 
     let http = Client::builder()
-        .user_agent(ua)
+        .user_agent(&ua)
         .http1_only()
         .timeout(Duration::from_secs(120))
         .connect_timeout(Duration::from_secs(20))
@@ -654,8 +642,9 @@ pub async fn mpv_load(
     deinterlace: bool,
 ) -> Result<(), String> {
     let mpv = Arc::clone(&state.mpv);
+    let effective_ua = crate::stream_bridge::resolve_effective_user_agent(user_agent.as_deref());
     tokio::task::spawn_blocking(move || {
-        mpv.load(&url, user_agent.as_deref(), start_sec, deinterlace)
+        mpv.load(&url, Some(&effective_ua), start_sec, deinterlace)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -687,6 +676,27 @@ pub async fn mpv_stop(state: State<'_, AppState>) -> Result<(), String> {
     tokio::task::spawn_blocking(move || mpv.stop())
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn stream_bridge_prepare(
+    url: String,
+    user_agent: Option<String>,
+    consumer: String,
+) -> Result<crate::stream_bridge::BridgePrepareResult, String> {
+    crate::stream_bridge::prepare_stream(&url, user_agent.as_deref(), &consumer).await
+}
+
+#[tauri::command]
+pub async fn stream_bridge_release_preview(session_id: Option<u64>) -> Result<(), String> {
+    crate::stream_bridge::release_preview(session_id).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn stream_bridge_stop() -> Result<(), String> {
+    crate::stream_bridge::stop_all().await;
+    Ok(())
 }
 
 #[tauri::command]

@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
 import { api, isTauriRuntime } from '@/services/api';
-import { useAppStore } from '@/store/useAppStore';
+import { DEFAULT_FLUX_USER_AGENT, useAppStore } from '@/store/useAppStore';
 import type { AiProvider, AiTestResult, AppSettings, AppTheme } from '@/types/iptv';
 
 const THEME_OPTIONS: Array<{
@@ -441,15 +441,36 @@ export const SettingsPage: React.FC = () => {
               </div>
 
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  Varsayılan User-Agent
-                </label>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label className="block text-xs font-medium text-slate-300">
+                    Varsayılan User-Agent
+                  </label>
+                  {form.defaultUserAgent === DEFAULT_FLUX_USER_AGENT ||
+                  form.defaultUserAgent.trim() === '' ||
+                  form.defaultUserAgent.startsWith('Flux IPTV Player/') ? (
+                    <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 ring-1 ring-emerald-500/30">
+                      Otomatik (Sürüme Göre)
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setForm({ ...form, defaultUserAgent: DEFAULT_FLUX_USER_AGENT })}
+                      className="text-[11px] font-medium text-sky-400 hover:text-sky-300"
+                    >
+                      Otomatiğe Sıfırla ({DEFAULT_FLUX_USER_AGENT})
+                    </button>
+                  )}
+                </div>
                 <input
                   type="text"
                   value={form.defaultUserAgent}
                   onChange={(e) => setForm({ ...form, defaultUserAgent: e.target.value })}
-                  className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-xs text-white outline-none focus:border-sky-500"
+                  placeholder={DEFAULT_FLUX_USER_AGENT}
+                  className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-xs text-white placeholder-slate-500 outline-none focus:border-sky-500"
                 />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Otomatik modda her güncellemede uygulama sürümüne göre kendiliğinden yenilenir.
+                </p>
               </div>
 
               <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3">

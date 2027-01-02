@@ -90,6 +90,25 @@ pub fn start(
     cache_mb: u32,
     disk_cache: bool,
 ) -> Result<(), String> {
+    // Prefer zero-copy native Wayland wl_subsurface + wl_egl_window on Wayland sessions
+    // (eliminates GTK3 GtkGLArea's glReadPixels GPU->CPU stall on every frame/mouse move).
+    if super::linux_wayland::is_active() {
+        return Ok(());
+    }
+    match super::linux_wayland::start(
+        window,
+        mpv,
+        hwdec,
+        deinterlace,
+        volume,
+        auto_reconnect,
+        cache_mb,
+        disk_cache,
+    ) {
+        Ok(()) => return Ok(()),
+        Err(err) => eprintln!("[FluxIPTV] Wayland subsurface yedek moda geçiliyor: {err}"),
+    }
+
     if SESSION
         .lock()
         .ok()
@@ -196,9 +215,13 @@ fn install_area(window: &WebviewWindow) -> Result<(), String> {
     let area = gtk::GLArea::new();
     area.set_hexpand(true);
     area.set_vexpand(true);
-    area.set_auto_render(true);
+    // Keep previous rendered frame cached in VRAM so mouse hover/slider drags don't re-render mpv.
+    area.set_auto_render(false);
     area.set_has_alpha(false);
     area.set_has_depth_buffer(false);
+    area.connect_resize(|area, _, _| {
+        area.queue_render();
+    });
     area.connect_render(|area, _| {
         RENDER_QUEUED.store(false, Ordering::SeqCst);
         draw_frame(area);
@@ -593,6 +616,7 @@ pub fn is_x11_wid(window: &WebviewWindow) -> Option<i64> {
 }
 
 pub fn free_render_context() {
+    super::linux_wayland::shutdown();
     let session = SESSION.lock().ok().and_then(|mut guard| guard.take());
     if let (Some(session), Some(Ok(api))) = (session, RENDER_API.get()) {
         unsafe { (api.free)(session.render_ctx as *mut c_void) };

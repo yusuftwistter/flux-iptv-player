@@ -22,6 +22,7 @@ import type { Category, EpgProgram } from '@/types/iptv';
 export const LiveTvPage: React.FC = () => {
   const {
     activeProfileId,
+    profiles,
     liveCategories,
     selectedLiveCategory,
     setSelectedLiveCategory,
@@ -50,6 +51,7 @@ export const LiveTvPage: React.FC = () => {
   } = useAppStore(
     useShallow((s) => ({
       activeProfileId: s.activeProfileId,
+      profiles: s.profiles,
       liveCategories: s.liveCategories,
       selectedLiveCategory: s.selectedLiveCategory,
       setSelectedLiveCategory: s.setSelectedLiveCategory,
@@ -430,6 +432,10 @@ export const LiveTvPage: React.FC = () => {
               <div className="mb-3">
                 <ChannelPreviewPlayer
                   channel={selectedChannelForEpg}
+                  userAgent={
+                    profiles.find((p) => p.id === selectedChannelForEpg.profileId)?.userAgent ||
+                    settings.defaultUserAgent
+                  }
                   suspended={isPlayerOpen || windowHidden}
                   onExpandFull={(ch) => void playLiveChannel(ch)}
                 />

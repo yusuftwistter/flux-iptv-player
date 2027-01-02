@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const IDLE_UNLOAD: Duration = Duration::from_secs(10);
+const IDLE_UNLOAD: Duration = Duration::from_secs(90);
 const LIGHT_MIN_AVAILABLE_MB: u64 = 1100;
 const TURKISH_MIN_AVAILABLE_MB: u64 = 2600;
 
@@ -83,7 +83,9 @@ struct RuntimeState {
 }
 
 static STATE: OnceLock<Mutex<RuntimeState>> = OnceLock::new();
+static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 static START_LOCK: Mutex<()> = Mutex::new(());
+static WARMING_UP: AtomicBool = AtomicBool::new(false);
 static DOWNLOADING: AtomicBool = AtomicBool::new(false);
 static DOWNLOAD_BYTES: AtomicU64 = AtomicU64::new(0);
 static DOWNLOAD_SIZE: AtomicU64 = AtomicU64::new(LIGHT_MODEL.size);
@@ -138,11 +140,14 @@ pub fn status() -> LocalLlmStatus {
     } else if !model_present {
         "Yerel model ilk soruda bir kez indirilir. Bellek yeterse Türkçe model (yaklaşık 1.1 GB), yetmezse hafif model (yaklaşık 470 MB) kullanılır. Boştayken bellek kullanmaz.".to_string()
     } else if loaded {
-        format!("{} soruyu yorumluyor. İş bitince bellek bırakılır.", active_model_label())
+        format!("{} hazır ve bellekte sıcak tutuluyor (90 sn sonra bellek bırakılır).", active_model_label())
+    } else if WARMING_UP.load(Ordering::Relaxed) {
+        format!("{} hızlı yanıt için hazırlanıyor...", active_model_label())
     } else {
         format!(
-            "{} hazır. Yalnızca soru sırasında, 2 işlemci iş parçacığıyla çalışır.",
-            active_model_label()
+            "{} hazır ({} iş parçacığı). Boştayken bellek kullanmaz.",
+            active_model_label(),
+            inference_threads()
         )
     };
 
@@ -172,38 +177,68 @@ pub fn using_turkish_model() -> bool {
 
 pub fn query_budget_ms() -> u64 {
     if using_turkish_model() {
-        8000
+        12_000
     } else {
-        2500
+        5_000
     }
 }
 
 pub fn start_prepare() {
-    let Some(target) = download_target() else {
-        return;
-    };
-    if DOWNLOADING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    if let Ok(mut slot) = DOWNLOAD_ERROR.lock() {
-        *slot = None;
-    }
-    DOWNLOAD_BYTES.store(0, Ordering::Relaxed);
-    DOWNLOAD_SIZE.store(target.size, Ordering::Relaxed);
-    tauri::async_runtime::spawn(async move {
-        let result = download_model(target).await;
-        if let Err(error) = result {
-            if let Ok(mut slot) = DOWNLOAD_ERROR.lock() {
-                *slot = Some(error);
-            }
+    if let Some(target) = download_target() {
+        if DOWNLOADING.swap(true, Ordering::SeqCst) {
+            return;
         }
-        DOWNLOADING.store(false, Ordering::SeqCst);
+        if let Ok(mut slot) = DOWNLOAD_ERROR.lock() {
+            *slot = None;
+        }
+        DOWNLOAD_BYTES.store(0, Ordering::Relaxed);
+        DOWNLOAD_SIZE.store(target.size, Ordering::Relaxed);
+        tauri::async_runtime::spawn(async move {
+            let result = download_model(target).await;
+            if let Err(error) = result {
+                if let Ok(mut slot) = DOWNLOAD_ERROR.lock() {
+                    *slot = Some(error);
+                }
+            }
+            DOWNLOADING.store(false, Ordering::SeqCst);
+        });
+        return;
+    }
+
+    // Model is already on disk: pre-warm llama-server in the background while the user types
+    // so the very first Ctrl+K question answers in <1s instead of waiting for cold model load.
+    warmup();
+}
+
+pub fn warmup() {
+    if !any_model_ready() || find_server().is_none() {
+        return;
+    }
+    if available_memory_mb().is_some_and(|mb| mb < active_spec().min_available_mb()) {
+        return;
+    }
+    if WARMING_UP.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let _ = ensure_server();
+        WARMING_UP.store(false, Ordering::SeqCst);
     });
 }
 
 pub async fn interpret_query(query: &str) -> Option<LlmQueryIntent> {
-    let raw = complete_json(SYSTEM_PROMPT, query, 140).await?;
+    let raw = complete_json(SYSTEM_PROMPT, query, 96).await?;
     parse_intent_json(&raw)
+}
+
+fn local_http_client() -> &'static reqwest::Client {
+    HTTP_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(12))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
 }
 
 pub async fn complete_json(system: &str, user: &str, max_tokens: u32) -> Option<String> {
@@ -215,13 +250,12 @@ pub async fn complete_json(system: &str, user: &str, max_tokens: u32) -> Option<
     }
 
     let port = tokio::task::spawn_blocking(ensure_server).await.ok()?.ok()?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .build()
-        .ok()?;
+    let client = local_http_client();
     let body = serde_json::json!({
         "temperature": 0.1,
         "max_tokens": max_tokens,
+        "cache_prompt": true,
+        "response_format": { "type": "json_object" },
         "messages": [
             { "role": "system", "content": system },
             { "role": "user", "content": user }
@@ -305,7 +339,11 @@ Kullanıcı: çocuklarla izleyecek bir şey var mı\n\
 Kullanıcı: bana polisiye dizi öner\n\
 {\"terms\":[\"polisiye\",\"crime\"],\"kind\":\"series\",\"minYear\":null,\"minRating\":null,\"play\":false,\"sports\":false,\"tab\":null}\n\
 Kullanıcı: şu an spor kanallarında ne oynuyor\n\
-{\"terms\":[\"spor\"],\"kind\":\"live\",\"minYear\":null,\"minRating\":null,\"play\":false,\"sports\":true,\"tab\":null}";
+{\"terms\":[\"spor\"],\"kind\":\"live\",\"minYear\":null,\"minRating\":null,\"play\":false,\"sports\":true,\"tab\":null}\n\
+Kullanıcı: uzayda geçen 2020 sonrası yüksek puanlı bilim kurgu\n\
+{\"terms\":[\"uzay\",\"bilim kurgu\",\"sci-fi\"],\"kind\":\"vod\",\"minYear\":2020,\"minRating\":7.0,\"play\":false,\"sports\":false,\"tab\":null}\n\
+Kullanıcı: ağlatan duygusal bir yerli film\n\
+{\"terms\":[\"dram\",\"yerli\",\"romantik\"],\"kind\":\"vod\",\"minYear\":null,\"minRating\":null,\"play\":false,\"sports\":false,\"tab\":null}";
 
 impl ModelSpec {
     fn min_available_mb(self) -> u64 {
@@ -474,6 +512,7 @@ fn ensure_server() -> Result<u16, String> {
     }
     let port = free_port()?;
     let threads = inference_threads();
+    let batch_threads = batch_inference_threads();
 
     let mut cmd = Command::new(&server);
     cmd.current_dir(&runtime_dir)
@@ -484,11 +523,11 @@ fn ensure_server() -> Result<u16, String> {
         .arg("--port")
         .arg(port.to_string())
         .arg("-c")
-        .arg("1024")
+        .arg("1536")
         .arg("-t")
         .arg(threads.to_string())
         .arg("-tb")
-        .arg(threads.to_string())
+        .arg(batch_threads.to_string())
         .arg("-ngl")
         .arg("0")
         .arg("-np")
@@ -577,9 +616,20 @@ fn free_port() -> Result<u16, String> {
 }
 
 fn inference_threads() -> usize {
-    match std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2) {
-        0 | 1 | 2 => 1,
-        _ => 2,
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    if cores <= 2 {
+        1
+    } else {
+        (cores / 2).clamp(2, 6)
+    }
+}
+
+fn batch_inference_threads() -> usize {
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    if cores <= 2 {
+        1
+    } else {
+        (cores / 2).clamp(2, 8)
     }
 }
 

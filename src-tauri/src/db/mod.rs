@@ -295,7 +295,72 @@ impl Database {
         )
         .map_err(|_| "Veritabanı tabloları oluşturulamadı.".to_string())?;
         Self::ensure_search_columns(&conn)?;
+        Self::migrate_default_user_agent(&conn)?;
         self.collapse_duplicate_progress(&conn)?;
+        Ok(())
+    }
+
+    fn migrate_default_user_agent(conn: &rusqlite::Connection) -> Result<(), String> {
+        let flux_ua = crate::stream_bridge::DEFAULT_FLUX_USER_AGENT;
+
+        // Always keep Flux's own User-Agent synced with the running app version across upgrades.
+        let _ = conn.execute(
+            "UPDATE profiles SET user_agent = ?1 WHERE user_agent LIKE 'Flux IPTV Player/%' OR user_agent LIKE 'FluxIPTV/1.0%' OR trim(user_agent) = ''",
+            params![flux_ua],
+        );
+
+        let already: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = '_migrated_flux_ua_v1'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        const LEGACY_CHROME_UA: &str =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+        if already.is_none() {
+            let _ = conn.execute(
+                "UPDATE profiles SET user_agent = ?1 WHERE user_agent = ?2",
+                params![flux_ua, LEGACY_CHROME_UA],
+            );
+        }
+
+        if let Ok(Some(raw)) = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'app_settings'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+        {
+            if let Ok(mut settings) = serde_json::from_str::<AppSettings>(&raw) {
+                let is_flux_ua = settings.default_user_agent.starts_with("Flux IPTV Player/")
+                    || settings.default_user_agent.starts_with("FluxIPTV/1.0")
+                    || settings.default_user_agent.trim().is_empty();
+                let is_legacy_first_run =
+                    already.is_none() && settings.default_user_agent == LEGACY_CHROME_UA;
+                if (is_flux_ua || is_legacy_first_run) && settings.default_user_agent != flux_ua {
+                    settings.default_user_agent = flux_ua.to_string();
+                    if let Ok(updated) = serde_json::to_string(&settings) {
+                        let _ = conn.execute(
+                            "UPDATE settings SET value = ?1 WHERE key = 'app_settings'",
+                            params![updated],
+                        );
+                    }
+                }
+            }
+        }
+
+        if already.is_none() {
+            let _ = conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('_migrated_flux_ua_v1', '1')
+                 ON CONFLICT(key) DO UPDATE SET value = '1'",
+                [],
+            );
+        }
         Ok(())
     }
 
@@ -428,7 +493,7 @@ impl Database {
         let user_agent = input
             .user_agent
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "FluxIPTV/1.0 (Linux; Windows)".to_string());
+            .unwrap_or_else(|| crate::stream_bridge::DEFAULT_FLUX_USER_AGENT.to_string());
         let stream_format = input
             .stream_format
             .filter(|s| !s.trim().is_empty())
@@ -492,10 +557,7 @@ impl Database {
         let user_agent = input
             .user_agent
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| {
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-                    .to_string()
-            });
+            .unwrap_or_else(|| crate::stream_bridge::DEFAULT_FLUX_USER_AGENT.to_string());
         let stream_format = input
             .stream_format
             .filter(|s| !s.trim().is_empty())

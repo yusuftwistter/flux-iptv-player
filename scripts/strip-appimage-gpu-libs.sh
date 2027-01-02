@@ -34,6 +34,8 @@ rm -fv \
   "$APPDIR"/usr/lib/libva-glx.so* \
   "$APPDIR"/usr/lib/libvdpau.so* \
   "$APPDIR"/usr/lib/libvulkan.so* \
+  "$APPDIR"/usr/lib/libwayland-client.so* \
+  "$APPDIR"/usr/lib/libwayland-egl.so* \
   "$APPDIR"/usr/lib/gstreamer-1.0/libgstva*.so* \
   "$APPDIR"/usr/lib/gstreamer-1.0/libgstmsdk*.so* || true
 

@@ -114,7 +114,7 @@ export const App: React.FC = () => {
       {toast && (
         <div
           onClick={clearToast}
-          className={`fixed bottom-6 right-6 z-[80] max-w-md cursor-pointer rounded-2xl border px-4 py-3 text-xs font-medium shadow-2xl backdrop-blur-xl transition ${
+          className={`fixed bottom-6 right-6 z-[80] max-w-md cursor-pointer rounded-2xl border px-4 py-3 text-xs font-medium shadow-2xl transition ${
             toast.type === 'error'
               ? 'border-rose-500/50 bg-rose-950/90 text-rose-200'
               : toast.type === 'success'

@@ -42,6 +42,7 @@ jobs:
             librsvg2-dev \
             patchelf \
             libmpv-dev \
+            libwayland-dev \
             libssl-dev \
             rpm \
             gstreamer1.0-tools \

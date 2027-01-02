@@ -11,6 +11,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type { Channel } from '@/types/iptv';
+import { api, isTauriRuntime } from '@/services/api';
 import { syncSystemAudioMute, useSystemAudioMute } from '@/hooks/useSystemAudioMute';
 
 function toHlsUrl(url: string): string {
@@ -22,6 +23,7 @@ function toHlsUrl(url: string): string {
 
 interface Props {
   channel: Channel;
+  userAgent?: string;
   suspended: boolean;
   onExpandFull: (channel: Channel) => void;
 }
@@ -43,6 +45,7 @@ function readPreviewVolume(): number {
 
 export const ChannelPreviewPlayer: React.FC<Props> = ({
   channel,
+  userAgent,
   suspended,
   onExpandFull,
 }) => {
@@ -173,28 +176,33 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
     setHasVideo(false);
     setPaused(false);
 
-    const hlsUrl = toHlsUrl(channel.streamUrl);
     let hls: Hls | null = null;
+    let bridgeSessionId: number | null = null;
     let networkRetries = 0;
     let mediaRetries = 0;
     let started = false;
     let disposed = false;
-    const loadTimer = window.setTimeout(() => {
-      if (started || disposed) return;
-      setLoading(false);
-      setHasVideo(false);
-      setError('Yayın yüklenemedi. Kanalı yeniden deneyin.');
-      if (hls) {
-        hls.destroy();
-        hls = null;
-      }
-      video.pause();
-    }, 12000);
+    let loadTimer: number | null = null;
+
+    const armTimeout = () => {
+      if (loadTimer !== null) window.clearTimeout(loadTimer);
+      loadTimer = window.setTimeout(() => {
+        if (started || disposed) return;
+        setLoading(false);
+        setHasVideo(false);
+        setError('Yayın yüklenemedi. Kanalı yeniden deneyin.');
+        if (hls) {
+          hls.destroy();
+          hls = null;
+        }
+        video.pause();
+      }, 14000);
+    };
 
     const onPlaying = () => {
       if (disposed) return;
       started = true;
-      window.clearTimeout(loadTimer);
+      if (loadTimer !== null) window.clearTimeout(loadTimer);
       setLoading(false);
       setHasVideo(true);
       setPaused(false);
@@ -203,7 +211,7 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
     const onCanPlay = () => {
       if (disposed || video.paused) return;
       started = true;
-      window.clearTimeout(loadTimer);
+      if (loadTimer !== null) window.clearTimeout(loadTimer);
       setLoading(false);
       setHasVideo(true);
       setError(null);
@@ -216,7 +224,7 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
     };
     const onError = () => {
       if (disposed) return;
-      window.clearTimeout(loadTimer);
+      if (loadTimer !== null) window.clearTimeout(loadTimer);
       setLoading(false);
       setHasVideo(false);
       setError('Bu yayın formatı önizlemede açılamadı; Tam Ekran (libmpv GPU) ile izleyebilirsiniz.');
@@ -228,69 +236,103 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
     video.addEventListener('pause', onPause);
     video.addEventListener('error', onError);
 
-    const tryNativePlay = () => {
-      video.src = hlsUrl;
-      video.volume = volumeRef.current;
-      video.muted = mutedRef.current;
-      video.play().catch(() => {
-        if (disposed) return;
-        video.muted = true;
-        setMuted(true);
-        video.play().catch(() => {});
-      });
-    };
+    const startPlayback = (hlsUrl: string) => {
+      if (disposed) return;
+      armTimeout();
 
-    if (Hls.isSupported()) {
-      hls = new Hls({
-        enableWorker: true,
-        maxBufferLength: 12,
-        maxMaxBufferLength: 24,
-        liveSyncDurationCount: 2,
-      });
-      hls.loadSource(hlsUrl);
-      hls.attachMedia(video);
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        if (disposed) return;
+      const tryNativePlay = () => {
+        video.src = hlsUrl;
         video.volume = volumeRef.current;
         video.muted = mutedRef.current;
         video.play().catch(() => {
           if (disposed) return;
-          // If browser blocks unmuted autoplay, fallback to muted playback automatically
           video.muted = true;
           setMuted(true);
           video.play().catch(() => {});
         });
-      });
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (!data.fatal || disposed) return;
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 2) {
-          networkRetries += 1;
-          hls?.startLoad();
-        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
-          mediaRetries += 1;
-          hls?.recoverMediaError();
-        } else {
-          window.clearTimeout(loadTimer);
-          hls?.destroy();
-          hls = null;
-          setLoading(false);
-          setError('Bu yayın formatı önizlemede açılamadı; Tam Ekran (libmpv GPU) ile izleyebilirsiniz.');
-        }
-      });
-    } else if (
-      video.canPlayType('application/vnd.apple.mpegurl') ||
-      video.canPlayType('application/x-mpegURL')
-    ) {
-      tryNativePlay();
-    } else {
-      window.clearTimeout(loadTimer);
-      setLoading(false);
-      setError('Önizleme için HLS desteği bulunamadı; Tam Ekran (libmpv GPU) kullanın.');
-    }
+      };
+
+      if (Hls.isSupported()) {
+        hls = new Hls({
+          enableWorker: true,
+          maxBufferLength: 10,
+          maxMaxBufferLength: 20,
+          liveSyncDurationCount: 2,
+        });
+        hls.loadSource(hlsUrl);
+        hls.attachMedia(video);
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          if (disposed) return;
+          video.volume = volumeRef.current;
+          video.muted = mutedRef.current;
+          video.play().catch(() => {
+            if (disposed) return;
+            video.muted = true;
+            setMuted(true);
+            video.play().catch(() => {});
+          });
+        });
+        hls.on(Hls.Events.ERROR, (_event, data) => {
+          if (!data.fatal || disposed) return;
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 2) {
+            networkRetries += 1;
+            hls?.startLoad();
+          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
+            mediaRetries += 1;
+            hls?.recoverMediaError();
+          } else {
+            if (loadTimer !== null) window.clearTimeout(loadTimer);
+            hls?.destroy();
+            hls = null;
+            setLoading(false);
+            setError('Bu yayın formatı önizlemede açılamadı; Tam Ekran (libmpv GPU) ile izleyebilirsiniz.');
+          }
+        });
+      } else if (
+        video.canPlayType('application/vnd.apple.mpegurl') ||
+        video.canPlayType('application/x-mpegURL')
+      ) {
+        tryNativePlay();
+      } else {
+        if (loadTimer !== null) window.clearTimeout(loadTimer);
+        setLoading(false);
+        setError('Önizleme için HLS desteği bulunamadı; Tam Ekran (libmpv GPU) kullanın.');
+      }
+    };
+
+    // Debounce startup by 260ms so double-clicking a channel opens fullscreen directly
+    // without firing an unnecessary preview request first.
+    const startDelay = window.setTimeout(() => {
+      if (disposed) return;
+      if (isTauriRuntime()) {
+        void api
+          .streamBridgePrepare({
+            url: channel.streamUrl,
+            userAgent: userAgent ?? null,
+            consumer: 'preview',
+          })
+          .then((res) => {
+            if (disposed) {
+              void api.streamBridgeReleasePreview(res.sessionId).catch(() => {});
+              return;
+            }
+            bridgeSessionId = res.sessionId;
+            startPlayback(res.localUrl);
+          })
+          .catch(() => {
+            if (disposed) return;
+            setLoading(false);
+            setError('Önizleme akışı başlatılamadı; Tam Ekran (libmpv GPU) ile izleyebilirsiniz.');
+          });
+      } else {
+        startPlayback(toHlsUrl(channel.streamUrl));
+      }
+    }, 260);
 
     return () => {
       disposed = true;
-      window.clearTimeout(loadTimer);
+      window.clearTimeout(startDelay);
+      if (loadTimer !== null) window.clearTimeout(loadTimer);
       video.removeEventListener('playing', onPlaying);
       video.removeEventListener('canplay', onCanPlay);
       video.removeEventListener('waiting', onWaiting);
@@ -302,8 +344,11 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
       video.pause();
       video.removeAttribute('src');
       video.load();
+      if (bridgeSessionId !== null && isTauriRuntime()) {
+        void api.streamBridgeReleasePreview(bridgeSessionId).catch(() => {});
+      }
     };
-  }, [channel.id, channel.streamUrl, enabled, suspended]);
+  }, [channel.id, channel.streamUrl, userAgent, enabled, suspended]);
 
   useEffect(() => {
     const video = videoRef.current;

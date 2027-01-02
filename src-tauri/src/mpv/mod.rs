@@ -1,12 +1,14 @@
 #[cfg(target_os = "linux")]
 pub mod linux_gl;
+#[cfg(target_os = "linux")]
+pub mod linux_wayland;
 
 use libloading::{Library, Symbol};
 use serde::{Deserialize, Serialize};
 use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 // Minimal official libmpv C API (`mpv/client.h`)
 type FnMpvCreate = unsafe extern "C" fn() -> *mut c_void;
@@ -16,12 +18,23 @@ type FnMpvSetOptionString =
     unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int;
 type FnMpvSetPropertyString =
     unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int;
+type FnMpvSetPropertyAsync =
+    unsafe extern "C" fn(*mut c_void, u64, *const c_char, c_int, *mut c_void) -> c_int;
 type FnMpvGetPropertyString = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char;
 type FnMpvCommand = unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c_int;
+type FnMpvCommandAsync = unsafe extern "C" fn(*mut c_void, u64, *const *const c_char) -> c_int;
+type FnMpvObserveProperty =
+    unsafe extern "C" fn(*mut c_void, u64, *const c_char, c_int) -> c_int;
 type FnMpvFree = unsafe extern "C" fn(*mut c_void);
 type FnMpvWaitEvent = unsafe extern "C" fn(*mut c_void, c_double) -> *const MpvEventRaw;
 type FnMpvRequestLogMessages = unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int;
 type FnMpvErrorString = unsafe extern "C" fn(c_int) -> *const c_char;
+
+const MPV_FORMAT_NONE: c_int = 0;
+const MPV_FORMAT_STRING: c_int = 1;
+const MPV_FORMAT_FLAG: c_int = 3;
+const MPV_FORMAT_INT64: c_int = 4;
+const MPV_FORMAT_DOUBLE: c_int = 5;
 
 #[repr(C)]
 struct MpvEventRaw {
@@ -31,9 +44,35 @@ struct MpvEventRaw {
     data: *mut c_void,
 }
 
+#[repr(C)]
+struct MpvEventPropertyRaw {
+    name: *const c_char,
+    format: c_int,
+    data: *mut c_void,
+}
+
 const MPV_EVENT_NONE: c_int = 0;
 const MPV_EVENT_SHUTDOWN: c_int = 1;
 const MPV_EVENT_END_FILE: c_int = 7;
+const MPV_EVENT_PROPERTY_CHANGE: c_int = 22;
+
+const PROP_PAUSE: u64 = 1;
+const PROP_PAUSED_FOR_CACHE: u64 = 2;
+const PROP_IDLE_ACTIVE: u64 = 3;
+const PROP_TIME_POS: u64 = 4;
+const PROP_DURATION: u64 = 5;
+const PROP_VOLUME: u64 = 6;
+const PROP_MUTE: u64 = 7;
+const PROP_SPEED: u64 = 8;
+const PROP_VIDEO_W: u64 = 9;
+const PROP_VIDEO_H: u64 = 10;
+const PROP_FPS: u64 = 11;
+const PROP_VIDEO_CODEC: u64 = 12;
+const PROP_AUDIO_CODEC: u64 = 13;
+const PROP_VIDEO_BITRATE: u64 = 14;
+const PROP_CACHE_DURATION: u64 = 15;
+const PROP_HWDEC_CURRENT: u64 = 16;
+const PROP_TRACK_LIST: u64 = 17;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +83,7 @@ pub struct MpvTrackInfo {
     pub title: Option<String>,
     pub lang: Option<String>,
     pub codec: Option<String>,
+    #[serde(default)]
     pub selected: bool,
 }
 
@@ -78,8 +118,11 @@ struct MpvRawApi {
     terminate_destroy: FnMpvTerminateDestroy,
     set_option_string: FnMpvSetOptionString,
     set_property_string: FnMpvSetPropertyString,
+    set_property_async: Option<FnMpvSetPropertyAsync>,
     get_property_string: FnMpvGetPropertyString,
     command: FnMpvCommand,
+    command_async: Option<FnMpvCommandAsync>,
+    observe_property: Option<FnMpvObserveProperty>,
     free: FnMpvFree,
     wait_event: FnMpvWaitEvent,
     request_log_messages: FnMpvRequestLogMessages,
@@ -123,12 +166,24 @@ impl MpvRawApi {
             let set_property_string: Symbol<FnMpvSetPropertyString> = lib
                 .get(b"mpv_set_property_string\0")
                 .map_err(|_| "mpv_set_property_string bulunamadı".to_string())?;
+            let set_property_async = lib
+                .get::<FnMpvSetPropertyAsync>(b"mpv_set_property_async\0")
+                .ok()
+                .map(|s| *s);
             let get_property_string: Symbol<FnMpvGetPropertyString> = lib
                 .get(b"mpv_get_property_string\0")
                 .map_err(|_| "mpv_get_property_string bulunamadı".to_string())?;
             let command: Symbol<FnMpvCommand> = lib
                 .get(b"mpv_command\0")
                 .map_err(|_| "mpv_command bulunamadı".to_string())?;
+            let command_async = lib
+                .get::<FnMpvCommandAsync>(b"mpv_command_async\0")
+                .ok()
+                .map(|s| *s);
+            let observe_property = lib
+                .get::<FnMpvObserveProperty>(b"mpv_observe_property\0")
+                .ok()
+                .map(|s| *s);
             let free: Symbol<FnMpvFree> = lib
                 .get(b"mpv_free\0")
                 .map_err(|_| "mpv_free bulunamadı".to_string())?;
@@ -148,8 +203,11 @@ impl MpvRawApi {
                 terminate_destroy: *terminate_destroy,
                 set_option_string: *set_option_string,
                 set_property_string: *set_property_string,
+                set_property_async,
                 get_property_string: *get_property_string,
                 command: *command,
+                command_async,
+                observe_property,
                 free: *free,
                 wait_event: *wait_event,
                 request_log_messages: *request_log_messages,
@@ -164,6 +222,8 @@ struct MpvHandle {
     api: Arc<MpvRawApi>,
     ctx: *mut c_void,
     last_error: Arc<Mutex<Option<String>>>,
+    cached_state: Arc<RwLock<MpvStateSnapshot>>,
+    observed: bool,
 }
 
 // libmpv explicitly documents that mpv_handle APIs are thread-safe.
@@ -184,8 +244,21 @@ impl MpvHandle {
     fn set_property(&self, name: &str, val: &str) -> Result<(), String> {
         let c_name = CString::new(name).map_err(|_| "Geçersiz özellik adı")?;
         let c_val = CString::new(val).map_err(|_| "Geçersiz özellik değeri")?;
-        let rc =
-            unsafe { (self.api.set_property_string)(self.ctx, c_name.as_ptr(), c_val.as_ptr()) };
+        // Non-blocking async property set avoids stalling the UI/IPC thread on mpv's decode loop.
+        let rc = if let Some(set_async) = self.api.set_property_async {
+            let mut val_ptr = c_val.as_ptr();
+            unsafe {
+                set_async(
+                    self.ctx,
+                    0,
+                    c_name.as_ptr(),
+                    MPV_FORMAT_STRING,
+                    &mut val_ptr as *mut *const c_char as *mut c_void,
+                )
+            }
+        } else {
+            unsafe { (self.api.set_property_string)(self.ctx, c_name.as_ptr(), c_val.as_ptr()) }
+        };
         if rc < 0 {
             Err(format!("mpv özellik ayarlanamadı ({name}: {rc})"))
         } else {
@@ -211,7 +284,12 @@ impl MpvHandle {
         }
         let mut ptrs: Vec<*const c_char> = cstrings.iter().map(|s| s.as_ptr()).collect();
         ptrs.push(ptr::null());
-        let rc = unsafe { (self.api.command)(self.ctx, ptrs.as_ptr()) };
+        // Use non-blocking mpv_command_async so seek/loadfile/stop return instantaneously.
+        let rc = if let Some(cmd_async) = self.api.command_async {
+            unsafe { cmd_async(self.ctx, 0, ptrs.as_ptr()) }
+        } else {
+            unsafe { (self.api.command)(self.ctx, ptrs.as_ptr()) }
+        };
         if rc < 0 {
             Err(format!("mpv komutu başarısız oldu (kod {rc})"))
         } else {
@@ -273,7 +351,8 @@ impl Drop for MpvHandle {
 }
 
 pub struct MpvController {
-    inner: Mutex<Option<MpvHandle>>,
+    // RwLock allows concurrent libmpv calls (volume/seek/poll) without serializing on a single Mutex.
+    inner: RwLock<Option<MpvHandle>>,
     recording_path: Mutex<Option<String>>,
 }
 
@@ -309,7 +388,7 @@ fn anchor_bundled_libmpv() -> u64 {
 impl MpvController {
     pub fn new() -> Self {
         Self {
-            inner: Mutex::new(None),
+            inner: RwLock::new(None),
             recording_path: Mutex::new(None),
         }
     }
@@ -425,7 +504,7 @@ impl MpvController {
     pub fn raw_context(&self) -> Result<*mut c_void, String> {
         let guard = self
             .inner
-            .lock()
+            .read()
             .map_err(|_| "Oynatıcı kilidi alınamadı.".to_string())?;
         guard
             .as_ref()
@@ -435,7 +514,7 @@ impl MpvController {
 
     #[cfg(target_os = "linux")]
     pub fn shutdown(&self) {
-        if let Ok(mut guard) = self.inner.lock() {
+        if let Ok(mut guard) = self.inner.write() {
             *guard = None;
         }
     }
@@ -453,7 +532,7 @@ impl MpvController {
     ) -> Result<(), String> {
         let mut guard = self
             .inner
-            .lock()
+            .write()
             .map_err(|_| "Oynatıcı kilidi alınamadı.".to_string())?;
         if guard.is_some() {
             return Ok(());
@@ -488,10 +567,19 @@ impl MpvController {
                 continue;
             }
             let last_error = Arc::new(Mutex::new(None));
+            let cached_state = Arc::new(RwLock::new(MpvStateSnapshot {
+                initialized: true,
+                volume: volume.clamp(0.0, 130.0),
+                speed: 1.0,
+                hwdec_current: "Yazılım (CPU)".to_string(),
+                ..MpvStateSnapshot::default()
+            }));
             let handle = MpvHandle {
                 api: Arc::clone(&api),
                 ctx,
                 last_error: Arc::clone(&last_error),
+                cached_state: Arc::clone(&cached_state),
+                observed: api.observe_property.is_some(),
             };
 
             if let Some(w) = wid {
@@ -540,11 +628,22 @@ impl MpvController {
             handle.set_option("audio-normalize-downmix", "yes");
             handle.set_option("audio-stream-silence", "yes");
             handle.set_option("audio-fallback-to-null", "no");
+            // Low audio buffer (50ms) gives crisp, instantaneous volume & seek response.
+            handle.set_option("audio-buffer", "0.05");
+            handle.set_option("hr-seek", "no");
+            handle.set_option("hr-seek-framedrop", "yes");
+            // Keep subtitle rendering on GPU and avoid filesystem probing or HTTP re-seeks on track switch.
+            handle.set_option("sub-auto", "no");
+            handle.set_option("blend-subtitles", "no");
+            handle.set_option("sub-fix-timing", "no");
+            handle.set_option("demuxer-donate-buffer", "yes");
+            handle.set_option("demuxer-seekable-cache", "yes");
+            handle.set_option("demuxer-cache-unlink-files", "immediate");
             handle.set_option("volume", &format!("{}", volume.clamp(0.0, 130.0) as i32));
 
-            // Fast MPEG-TS audio/video stream probing (prevents missing audio PID on RAW streams)
-            handle.set_option("demuxer-lavf-analyzeduration", "3");
-            handle.set_option("demuxer-lavf-probesize", "5000000");
+            // Fast MPEG-TS audio/video stream probing (quick first-frame without losing RAW audio PIDs)
+            handle.set_option("demuxer-lavf-analyzeduration", "1.2");
+            handle.set_option("demuxer-lavf-probesize", "1500000");
             handle.set_option("cache", "yes");
             handle.set_option("cache-secs", "12");
             handle.set_option("cache-on-disk", if disk_cache { "yes" } else { "no" });
@@ -577,10 +676,40 @@ impl MpvController {
                 let c_warn = CString::new("error").unwrap();
                 unsafe { (api.request_log_messages)(handle.ctx, c_warn.as_ptr()) };
 
-                // Drain mpv event queue on a lightweight background thread
+                // Observe all player properties asynchronously so `get_state()` is a zero-contention
+                // in-memory read instead of blocking mpv's core thread with 11-60 sync queries.
+                if let Some(observe) = api.observe_property {
+                    let observed_props: &[(u64, &str, c_int)] = &[
+                        (PROP_PAUSE, "pause", MPV_FORMAT_FLAG),
+                        (PROP_PAUSED_FOR_CACHE, "paused-for-cache", MPV_FORMAT_FLAG),
+                        (PROP_IDLE_ACTIVE, "idle-active", MPV_FORMAT_FLAG),
+                        (PROP_TIME_POS, "time-pos", MPV_FORMAT_DOUBLE),
+                        (PROP_DURATION, "duration", MPV_FORMAT_DOUBLE),
+                        (PROP_VOLUME, "volume", MPV_FORMAT_DOUBLE),
+                        (PROP_MUTE, "mute", MPV_FORMAT_FLAG),
+                        (PROP_SPEED, "speed", MPV_FORMAT_DOUBLE),
+                        (PROP_VIDEO_W, "video-params/w", MPV_FORMAT_INT64),
+                        (PROP_VIDEO_H, "video-params/h", MPV_FORMAT_INT64),
+                        (PROP_FPS, "estimated-vf-fps", MPV_FORMAT_DOUBLE),
+                        (PROP_VIDEO_CODEC, "video-codec", MPV_FORMAT_STRING),
+                        (PROP_AUDIO_CODEC, "audio-codec-name", MPV_FORMAT_STRING),
+                        (PROP_VIDEO_BITRATE, "video-bitrate", MPV_FORMAT_DOUBLE),
+                        (PROP_CACHE_DURATION, "demuxer-cache-duration", MPV_FORMAT_DOUBLE),
+                        (PROP_HWDEC_CURRENT, "hwdec-current", MPV_FORMAT_STRING),
+                        (PROP_TRACK_LIST, "track-list", MPV_FORMAT_STRING),
+                    ];
+                    for &(id, name, fmt) in observed_props {
+                        if let Ok(c_name) = CString::new(name) {
+                            unsafe { observe(handle.ctx, id, c_name.as_ptr(), fmt) };
+                        }
+                    }
+                }
+
+                // Drain mpv event queue and update cached state on a lightweight background thread
                 let ev_api = Arc::clone(&api);
                 let ev_ctx = handle.ctx as usize;
                 let ev_err = Arc::clone(&last_error);
+                let ev_state = Arc::clone(&cached_state);
                 std::thread::spawn(move || loop {
                     let ev_ptr = unsafe { (ev_api.wait_event)(ev_ctx as *mut c_void, 0.5) };
                     if ev_ptr.is_null() {
@@ -590,12 +719,20 @@ impl MpvController {
                     if ev.event_id == MPV_EVENT_SHUTDOWN {
                         break;
                     }
+                    if ev.event_id == MPV_EVENT_PROPERTY_CHANGE && !ev.data.is_null() {
+                        let prop = unsafe { &*(ev.data as *const MpvEventPropertyRaw) };
+                        apply_observed_property(&ev_state, ev.reply_userdata, prop);
+                        continue;
+                    }
                     if ev.event_id == MPV_EVENT_END_FILE && ev.error < 0 {
+                        let msg =
+                            "Yayın açılamadı veya sunucu bağlantısı kesildi. Kanal çevrimdışı olabilir."
+                                .to_string();
                         if let Ok(mut err_lock) = ev_err.lock() {
-                            *err_lock = Some(
-                                "Yayın açılamadı veya sunucu bağlantısı kesildi. Kanal çevrimdışı olabilir."
-                                    .to_string(),
-                            );
+                            *err_lock = Some(msg.clone());
+                        }
+                        if let Ok(mut st) = ev_state.write() {
+                            st.last_error = Some(msg);
                         }
                     }
                     if ev.event_id == MPV_EVENT_NONE {
@@ -626,7 +763,7 @@ impl MpvController {
     ) -> Result<(), String> {
         let guard = self
             .inner
-            .lock()
+            .read()
             .map_err(|_| "Oynatıcı kilidi alınamadı.".to_string())?;
         let handle = guard
             .as_ref()
@@ -634,6 +771,20 @@ impl MpvController {
 
         if let Ok(mut e) = handle.last_error.lock() {
             *e = None;
+        }
+        if let Ok(mut st) = handle.cached_state.write() {
+            st.last_error = None;
+            st.idle_active = false;
+            st.width = 0;
+            st.height = 0;
+            st.fps = 0.0;
+            st.time_pos = start_sec.unwrap_or(0.0).max(0.0);
+            st.duration = 0.0;
+            st.video_codec.clear();
+            st.audio_codec.clear();
+            st.video_bitrate_kbps = 0;
+            st.cache_duration_sec = 0;
+            st.tracks.clear();
         }
         if let Some(ua) = user_agent {
             if !ua.trim().is_empty() {
@@ -661,7 +812,7 @@ impl MpvController {
     pub fn command(&self, args: &[String]) -> Result<(), String> {
         let guard = self
             .inner
-            .lock()
+            .read()
             .map_err(|_| "Oynatıcı kilidi alınamadı.".to_string())?;
         let handle = guard
             .as_ref()
@@ -673,7 +824,7 @@ impl MpvController {
     pub fn set_property(&self, name: &str, value: &str) -> Result<(), String> {
         let guard = self
             .inner
-            .lock()
+            .read()
             .map_err(|_| "Oynatıcı kilidi alınamadı.".to_string())?;
         let handle = guard
             .as_ref()
@@ -684,7 +835,7 @@ impl MpvController {
     pub fn start_recording(&self, channel_name: &str, custom_dir: Option<&str>) -> Result<String, String> {
         let guard = self
             .inner
-            .lock()
+            .read()
             .map_err(|_| "Oynatıcı kilidi alınamadı.".to_string())?;
         let handle = guard
             .as_ref()
@@ -724,7 +875,7 @@ impl MpvController {
     pub fn stop_recording(&self) -> Result<Option<String>, String> {
         let guard = self
             .inner
-            .lock()
+            .read()
             .map_err(|_| "Oynatıcı kilidi alınamadı.".to_string())?;
         if let Some(handle) = guard.as_ref() {
             let _ = handle.set_property("stream-record", "");
@@ -736,13 +887,24 @@ impl MpvController {
     pub fn stop(&self) -> Result<(), String> {
         let guard = self
             .inner
-            .lock()
+            .read()
             .map_err(|_| "Oynatıcı kilidi alınamadı.".to_string())?;
         if let Some(handle) = guard.as_ref() {
             let _ = handle.set_property("stream-record", "");
             let _ = handle.command(&["stop"]);
             if let Ok(mut e) = handle.last_error.lock() {
                 *e = None;
+            }
+            if let Ok(mut st) = handle.cached_state.write() {
+                st.last_error = None;
+                st.idle_active = true;
+                st.paused = true;
+                st.buffering = false;
+                st.width = 0;
+                st.height = 0;
+                st.time_pos = 0.0;
+                st.duration = 0.0;
+                st.tracks.clear();
             }
         }
         if let Ok(mut rp) = self.recording_path.lock() {
@@ -752,12 +914,19 @@ impl MpvController {
     }
 
     pub fn get_state(&self, include_details: bool) -> MpvStateSnapshot {
-        let Ok(guard) = self.inner.lock() else {
+        let Ok(guard) = self.inner.read() else {
             return MpvStateSnapshot::default();
         };
         let Some(handle) = guard.as_ref() else {
             return MpvStateSnapshot::default();
         };
+
+        // Fast zero-contention path: return the event-updated in-memory snapshot directly.
+        if handle.observed {
+            if let Ok(st) = handle.cached_state.read() {
+                return st.clone();
+            }
+        }
 
         let parse_f64 = |k: &str| {
             handle
@@ -845,9 +1014,173 @@ impl MpvController {
     }
 }
 
+fn parse_track_list_json(raw: &str) -> Vec<MpvTrackInfo> {
+    let Ok(items) = serde_json::from_str::<Vec<MpvTrackInfo>>(raw) else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .filter(|t| matches!(t.track_type.as_str(), "audio" | "sub" | "video"))
+        .take(48)
+        .map(|mut t| {
+            t.title = t.title.filter(|s| !s.trim().is_empty());
+            t.lang = t.lang.filter(|s| !s.trim().is_empty());
+            t.codec = t.codec.filter(|s| !s.trim().is_empty());
+            t
+        })
+        .collect()
+}
+
+fn apply_observed_property(
+    state: &RwLock<MpvStateSnapshot>,
+    prop_id: u64,
+    prop: &MpvEventPropertyRaw,
+) {
+    let Ok(mut st) = state.write() else {
+        return;
+    };
+
+    let read_flag = || -> Option<bool> {
+        if prop.format == MPV_FORMAT_FLAG && !prop.data.is_null() {
+            Some(unsafe { *(prop.data as *const c_int) } != 0)
+        } else {
+            None
+        }
+    };
+    let read_i64 = || -> Option<i64> {
+        if prop.format == MPV_FORMAT_INT64 && !prop.data.is_null() {
+            Some(unsafe { *(prop.data as *const i64) })
+        } else {
+            None
+        }
+    };
+    let read_f64 = || -> Option<f64> {
+        if prop.format == MPV_FORMAT_DOUBLE && !prop.data.is_null() {
+            let v = unsafe { *(prop.data as *const f64) };
+            if v.is_finite() {
+                Some(v)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    let read_string = || -> Option<String> {
+        if prop.format == MPV_FORMAT_STRING && !prop.data.is_null() {
+            let ptr = unsafe { *(prop.data as *const *const c_char) };
+            if ptr.is_null() {
+                None
+            } else {
+                Some(unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned())
+            }
+        } else {
+            None
+        }
+    };
+
+    match prop_id {
+        PROP_PAUSE => {
+            if let Some(v) = read_flag() {
+                st.paused = v;
+            }
+        }
+        PROP_PAUSED_FOR_CACHE => {
+            st.buffering = read_flag().unwrap_or(false);
+        }
+        PROP_IDLE_ACTIVE => {
+            if let Some(v) = read_flag() {
+                st.idle_active = v;
+            }
+        }
+        PROP_TIME_POS => {
+            if let Some(v) = read_f64() {
+                st.time_pos = v;
+            } else if prop.format == MPV_FORMAT_NONE {
+                st.time_pos = 0.0;
+            }
+        }
+        PROP_DURATION => {
+            if let Some(v) = read_f64() {
+                st.duration = v;
+            } else if prop.format == MPV_FORMAT_NONE {
+                st.duration = 0.0;
+            }
+        }
+        PROP_VOLUME => {
+            if let Some(v) = read_f64() {
+                st.volume = v;
+            }
+        }
+        PROP_MUTE => {
+            if let Some(v) = read_flag() {
+                st.muted = v;
+            }
+        }
+        PROP_SPEED => {
+            if let Some(v) = read_f64() {
+                if v > 0.0 {
+                    st.speed = v;
+                }
+            }
+        }
+        PROP_VIDEO_W => {
+            st.width = read_i64().unwrap_or(0);
+        }
+        PROP_VIDEO_H => {
+            st.height = read_i64().unwrap_or(0);
+        }
+        PROP_FPS => {
+            st.fps = read_f64().map(|v| (v * 10.0).round() / 10.0).unwrap_or(0.0);
+        }
+        PROP_VIDEO_CODEC => {
+            st.video_codec = read_string().unwrap_or_default();
+        }
+        PROP_AUDIO_CODEC => {
+            st.audio_codec = read_string().unwrap_or_default();
+        }
+        PROP_VIDEO_BITRATE => {
+            st.video_bitrate_kbps = read_f64()
+                .map(|v| (v / 1000.0).round() as i64)
+                .unwrap_or(0);
+        }
+        PROP_CACHE_DURATION => {
+            st.cache_duration_sec = read_f64().map(|v| v as i64).unwrap_or(0);
+        }
+        PROP_HWDEC_CURRENT => {
+            st.hwdec_current = read_string()
+                .filter(|s| !s.is_empty() && s != "no")
+                .unwrap_or_else(|| "Yazılım (CPU)".to_string());
+        }
+        PROP_TRACK_LIST => {
+            st.tracks = read_string()
+                .map(|raw| parse_track_list_json(&raw))
+                .unwrap_or_default();
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_mpv_track_list_json_cleanly() {
+        let json = r#"[
+            {"id":1,"type":"video","codec":"hevc","selected":true},
+            {"id":1,"type":"audio","title":"Turkish - EAC3","lang":"tur","codec":"eac3","selected":true},
+            {"id":2,"type":"audio","title":"English - EAC3","lang":"eng","codec":"eac3","selected":false},
+            {"id":1,"type":"sub","title":"Turkish - SubRip","lang":"tur","codec":"subrip","selected":true}
+        ]"#;
+        let tracks = parse_track_list_json(json);
+        assert_eq!(tracks.len(), 4);
+        assert_eq!(tracks[1].track_type, "audio");
+        assert_eq!(tracks[1].lang.as_deref(), Some("tur"));
+        assert!(tracks[1].selected);
+        assert_eq!(tracks[3].track_type, "sub");
+        assert!(tracks[3].selected);
+    }
 
     #[test]
     fn direct_libmpv_loads_and_initializes_without_crashing() {
@@ -871,6 +1204,8 @@ mod tests {
             api: Arc::new(api),
             ctx,
             last_error: Arc::new(Mutex::new(None)),
+            cached_state: Arc::new(RwLock::new(MpvStateSnapshot::default())),
+            observed: true,
         };
         handle.set_option("vo", "null");
         handle.set_option("ao", "null");
@@ -878,8 +1213,16 @@ mod tests {
         assert!(rc >= 0, "mpv_initialize failed with {rc}");
         let ver = handle.get_property("mpv-version").unwrap_or_default();
         assert!(!ver.is_empty(), "expected non-empty mpv-version");
+        if let Some(observe) = handle.api.observe_property {
+            let c_vol = CString::new("volume").unwrap();
+            assert!(unsafe { observe(handle.ctx, PROP_VOLUME, c_vol.as_ptr(), MPV_FORMAT_DOUBLE) } >= 0);
+            let c_tl = CString::new("track-list").unwrap();
+            assert!(unsafe { observe(handle.ctx, PROP_TRACK_LIST, c_tl.as_ptr(), MPV_FORMAT_STRING) } >= 0);
+        }
+        handle.set_property("volume", "65").expect("async volume=65 should succeed");
         handle.set_property("start", "+438").expect("start=+438 should succeed");
         handle.set_property("start", "none").expect("start=none should succeed");
+        handle.command(&["stop"]).expect("async stop should succeed");
     }
 
     #[cfg(target_os = "linux")]
