@@ -176,9 +176,11 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
     const hlsUrl = toHlsUrl(channel.streamUrl);
     let hls: Hls | null = null;
     let networkRetries = 0;
+    let mediaRetries = 0;
     let started = false;
+    let disposed = false;
     const loadTimer = window.setTimeout(() => {
-      if (started) return;
+      if (started || disposed) return;
       setLoading(false);
       setHasVideo(false);
       setError('Yayın yüklenemedi. Kanalı yeniden deneyin.');
@@ -190,6 +192,7 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
     }, 12000);
 
     const onPlaying = () => {
+      if (disposed) return;
       started = true;
       window.clearTimeout(loadTimer);
       setLoading(false);
@@ -197,26 +200,61 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
       setPaused(false);
       setError(null);
     };
-    const onWaiting = () => setLoading(true);
-    const onPause = () => setPaused(true);
+    const onCanPlay = () => {
+      if (disposed || video.paused) return;
+      started = true;
+      window.clearTimeout(loadTimer);
+      setLoading(false);
+      setHasVideo(true);
+      setError(null);
+    };
+    const onWaiting = () => {
+      if (!disposed) setLoading(true);
+    };
+    const onPause = () => {
+      if (!disposed) setPaused(true);
+    };
+    const onError = () => {
+      if (disposed) return;
+      window.clearTimeout(loadTimer);
+      setLoading(false);
+      setHasVideo(false);
+      setError('Bu yayın formatı önizlemede açılamadı; Tam Ekran (libmpv GPU) ile izleyebilirsiniz.');
+    };
 
     video.addEventListener('playing', onPlaying);
+    video.addEventListener('canplay', onCanPlay);
     video.addEventListener('waiting', onWaiting);
     video.addEventListener('pause', onPause);
+    video.addEventListener('error', onError);
+
+    const tryNativePlay = () => {
+      video.src = hlsUrl;
+      video.volume = volumeRef.current;
+      video.muted = mutedRef.current;
+      video.play().catch(() => {
+        if (disposed) return;
+        video.muted = true;
+        setMuted(true);
+        video.play().catch(() => {});
+      });
+    };
 
     if (Hls.isSupported()) {
       hls = new Hls({
         enableWorker: true,
-        maxBufferLength: 16,
-        maxMaxBufferLength: 30,
+        maxBufferLength: 12,
+        maxMaxBufferLength: 24,
         liveSyncDurationCount: 2,
       });
       hls.loadSource(hlsUrl);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (disposed) return;
         video.volume = volumeRef.current;
         video.muted = mutedRef.current;
         video.play().catch(() => {
+          if (disposed) return;
           // If browser blocks unmuted autoplay, fallback to muted playback automatically
           video.muted = true;
           setMuted(true);
@@ -224,32 +262,40 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
         });
       });
       hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (!data.fatal) return;
+        if (!data.fatal || disposed) return;
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 2) {
           networkRetries += 1;
           hls?.startLoad();
-        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
+          mediaRetries += 1;
           hls?.recoverMediaError();
         } else {
+          window.clearTimeout(loadTimer);
+          hls?.destroy();
+          hls = null;
           setLoading(false);
           setError('Bu yayın formatı önizlemede açılamadı; Tam Ekran (libmpv GPU) ile izleyebilirsiniz.');
         }
       });
-    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = hlsUrl;
-      video.volume = volumeRef.current;
-      video.muted = mutedRef.current;
-      video.play().catch(() => {});
+    } else if (
+      video.canPlayType('application/vnd.apple.mpegurl') ||
+      video.canPlayType('application/x-mpegURL')
+    ) {
+      tryNativePlay();
     } else {
+      window.clearTimeout(loadTimer);
       setLoading(false);
       setError('Önizleme için HLS desteği bulunamadı; Tam Ekran (libmpv GPU) kullanın.');
     }
 
     return () => {
+      disposed = true;
       window.clearTimeout(loadTimer);
       video.removeEventListener('playing', onPlaying);
+      video.removeEventListener('canplay', onCanPlay);
       video.removeEventListener('waiting', onWaiting);
       video.removeEventListener('pause', onPause);
+      video.removeEventListener('error', onError);
       if (hls) {
         hls.destroy();
       }

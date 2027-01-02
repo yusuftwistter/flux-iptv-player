@@ -33,11 +33,17 @@ rm -fv \
   "$APPDIR"/usr/lib/libva-x11.so* \
   "$APPDIR"/usr/lib/libva-glx.so* \
   "$APPDIR"/usr/lib/libvdpau.so* \
-  "$APPDIR"/usr/lib/libvulkan.so* || true
+  "$APPDIR"/usr/lib/libvulkan.so* \
+  "$APPDIR"/usr/lib/gstreamer-1.0/libgstva*.so* \
+  "$APPDIR"/usr/lib/gstreamer-1.0/libgstmsdk*.so* || true
 
 if [[ ! -f "$APPDIR/usr/lib/libmpv.so.1" && ! -f "$APPDIR/usr/lib/libmpv.so.2" ]]; then
   echo "ERROR: bundled libmpv missing from $APPDIR/usr/lib" >&2
   exit 1
+fi
+
+if ! find "$APPDIR/usr/lib" -maxdepth 3 -name 'libgst*.so' | grep -q .; then
+  echo "WARNING: no bundled GStreamer plugins detected in $APPDIR/usr/lib" >&2
 fi
 
 APPIMAGETOOL="$(find "${HOME}/.cache/tauri" -maxdepth 2 -type f -name 'appimagetool*' 2>/dev/null | head -n 1 || true)"

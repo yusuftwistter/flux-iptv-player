@@ -63,7 +63,7 @@ pkgdesc="Flux IPTV Player desktop media player"
 arch=('x86_64')
 url="https://github.com/yusuftwistter/flux-iptv-player"
 license=('GPL-3.0-only')
-depends=('webkit2gtk-4.1' 'mpv' 'libayatana-appindicator' 'hicolor-icon-theme' 'gcc-libs')
+depends=('webkit2gtk-4.1' 'mpv' 'gst-plugins-base' 'gst-plugins-good' 'gst-plugins-bad' 'gst-libav' 'libayatana-appindicator' 'hicolor-icon-theme' 'gcc-libs')
 options=('!strip')
 package() {
   cp -a "$WORKDIR/stage/." "\$pkgdir/"

@@ -58,26 +58,51 @@ const MultiViewTile: React.FC<{
 
     const hlsUrl = toHlsUrl(channel.streamUrl);
     let hls: Hls | null = null;
+    let networkRetries = 0;
+    let mediaRetries = 0;
+    let disposed = false;
+
+    const onError = () => {
+      if (!disposed) {
+        setError('Bu akış Çoklu Ekran (HLS) modunda açılamadı; Tam Ekran (libmpv) ile izleyebilirsiniz.');
+      }
+    };
+    video.addEventListener('error', onError);
 
     if (Hls.isSupported()) {
-      hls = new Hls({ enableWorker: true, maxBufferLength: 20 });
+      hls = new Hls({ enableWorker: true, maxBufferLength: 14, maxMaxBufferLength: 24 });
       hls.loadSource(hlsUrl);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        video.play().catch(() => {});
+        if (!disposed) video.play().catch(() => {});
       });
       hls.on(Hls.Events.ERROR, (_e, data) => {
-        if (data.fatal) {
-          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls?.startLoad();
-          else setError('Bu akış Çoklu Ekran (HLS) modunda açılamadı; Tam Ekran (libmpv) ile izleyebilirsiniz.');
+        if (!data.fatal || disposed) return;
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 3) {
+          networkRetries += 1;
+          hls?.startLoad();
+        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
+          mediaRetries += 1;
+          hls?.recoverMediaError();
+        } else {
+          hls?.destroy();
+          hls = null;
+          setError('Bu akış Çoklu Ekran (HLS) modunda açılamadı; Tam Ekran (libmpv) ile izleyebilirsiniz.');
         }
       });
-    } else {
+    } else if (
+      video.canPlayType('application/vnd.apple.mpegurl') ||
+      video.canPlayType('application/x-mpegURL')
+    ) {
       video.src = hlsUrl;
       video.play().catch(() => {});
+    } else {
+      setError('Çoklu Ekran için HLS desteği bulunamadı; Tam Ekran (libmpv) ile izleyebilirsiniz.');
     }
 
     return () => {
+      disposed = true;
+      video.removeEventListener('error', onError);
       if (hls) hls.destroy();
       video.pause();
       video.removeAttribute('src');

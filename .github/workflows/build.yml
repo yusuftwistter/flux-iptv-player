@@ -32,7 +32,7 @@ jobs:
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Linux System Dependencies (WebKitGTK + libmpv)
+      - name: Install Linux System Dependencies (WebKitGTK + libmpv + GStreamer)
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
@@ -43,7 +43,15 @@ jobs:
             patchelf \
             libmpv-dev \
             libssl-dev \
-            rpm
+            rpm \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad \
+            gstreamer1.0-plugins-ugly \
+            gstreamer1.0-libav \
+            gstreamer1.0-pulseaudio
 
       - name: Download Windows libmpv
         if: matrix.platform == 'windows-latest'
