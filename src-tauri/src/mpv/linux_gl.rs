@@ -8,8 +8,9 @@ use gtk::glib::translate::FromGlibPtrNone;
 use gtk::prelude::*;
 use libloading::{Library, Symbol};
 use std::ffi::{c_char, c_int, c_void, CString};
+use std::path::PathBuf;
 use std::ptr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tauri::WebviewWindow;
 
@@ -28,7 +29,7 @@ type FnRenderUpdate = unsafe extern "C" fn(*mut c_void) -> u64;
 type FnRenderReportSwap = unsafe extern "C" fn(*mut c_void);
 type FnRenderSetUpdate =
     unsafe extern "C" fn(*mut c_void, Option<unsafe extern "C" fn(*mut c_void)>, *mut c_void);
-type FnEglGetProc = unsafe extern "C" fn(*const c_char) -> *mut c_void;
+type FnGetProc = unsafe extern "C" fn(*const c_char) -> *mut c_void;
 type FnGlGetIntegerv = unsafe extern "C" fn(u32, *mut c_int);
 
 #[repr(C)]
@@ -53,14 +54,17 @@ struct MpvOpenglFbo {
 
 struct RenderApi {
     _mpv: Library,
-    _egl: Library,
+    _egl: Option<Library>,
+    _gl: Option<Library>,
+    _gles: Option<Library>,
     create: FnRenderCreate,
     free: FnRenderFree,
     render: FnRenderRender,
     update: FnRenderUpdate,
     report_swap: FnRenderReportSwap,
     set_update: FnRenderSetUpdate,
-    egl_get_proc: FnEglGetProc,
+    egl_get_proc: Option<FnGetProc>,
+    glx_get_proc: Option<FnGetProc>,
 }
 
 struct GlSession {
@@ -69,8 +73,11 @@ struct GlSession {
 }
 
 static RENDER_API: OnceLock<Result<RenderApi, String>> = OnceLock::new();
+static GL_GET_INTEGERV: OnceLock<Option<FnGlGetIntegerv>> = OnceLock::new();
 static SESSION: Mutex<Option<GlSession>> = Mutex::new(None);
 static AREA_PTR: AtomicUsize = AtomicUsize::new(0);
+static OVERLAY_PTR: AtomicUsize = AtomicUsize::new(0);
+static RENDER_QUEUED: AtomicBool = AtomicBool::new(false);
 
 pub fn start(
     window: &WebviewWindow,
@@ -82,19 +89,23 @@ pub fn start(
     cache_mb: u32,
     disk_cache: bool,
 ) -> Result<(), String> {
-    if SESSION.lock().ok().and_then(|guard| guard.as_ref().map(|_| ())).is_some() {
+    if SESSION
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|_| ()))
+        .is_some()
+    {
         return Ok(());
     }
 
-    let hwdec = hwdec.to_string();
-    if let Err(err) = run_on_main(window, {
-        let window = window.clone();
-        move || install_area(&window)
-    })? {
-        eprintln!("[FluxIPTV] Wayland GLArea kurulamadı: {err}");
+    // Load render symbols and initialize libmpv BEFORE modifying the GTK widget tree.
+    // Otherwise a missing or incompatible libmpv leaves WebKitGTK reparented over a dead GLArea.
+    if let Err(err) = render_api() {
+        eprintln!("[FluxIPTV] Wayland libmpv render API yüklenemedi: {err}");
         return Err(err);
     }
 
+    let hwdec = hwdec.to_string();
     if let Err(err) = mpv.init_render(
         &hwdec,
         deinterlace,
@@ -107,12 +118,44 @@ pub fn start(
         return Err(err);
     }
 
-    let ctx = mpv.raw_context()? as usize;
+    let area_installed = run_on_main(window, {
+        let window = window.clone();
+        move || install_area(&window)
+    });
+    match area_installed {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) | Err(err) => {
+            eprintln!("[FluxIPTV] Wayland GLArea kurulamadı: {err}");
+            let _ = run_on_main(window, {
+                let window = window.clone();
+                move || uninstall_area(&window)
+            });
+            mpv.shutdown();
+            return Err(err);
+        }
+    }
+
+    let ctx = match mpv.raw_context() {
+        Ok(ptr) => ptr as usize,
+        Err(err) => {
+            let _ = run_on_main(window, {
+                let window = window.clone();
+                move || uninstall_area(&window)
+            });
+            mpv.shutdown();
+            return Err(err);
+        }
+    };
+
     let created = run_on_main(window, move || create_render_context(ctx));
     match created {
         Ok(Ok(())) => Ok(()),
         Ok(Err(err)) | Err(err) => {
             free_render_context();
+            let _ = run_on_main(window, {
+                let window = window.clone();
+                move || uninstall_area(&window)
+            });
             eprintln!("[FluxIPTV] Wayland render bağlamı kurulamadı: {err}");
             mpv.shutdown();
             Err(err)
@@ -156,8 +199,14 @@ fn install_area(window: &WebviewWindow) -> Result<(), String> {
     area.set_has_alpha(false);
     area.set_has_depth_buffer(false);
     area.connect_render(|area, _| {
+        RENDER_QUEUED.store(false, Ordering::SeqCst);
         draw_frame(area);
         glib::Propagation::Stop
+    });
+    area.connect_unrealize(|_| {
+        AREA_PTR.store(0, Ordering::SeqCst);
+        RENDER_QUEUED.store(false, Ordering::SeqCst);
+        free_render_context();
     });
 
     let overlay = gtk::Overlay::new();
@@ -171,10 +220,41 @@ fn install_area(window: &WebviewWindow) -> Result<(), String> {
     overlay.show_all();
     area.realize();
     if let Some(err) = area.error() {
+        OVERLAY_PTR.store(overlay.as_ptr() as usize, Ordering::SeqCst);
+        AREA_PTR.store(area.as_ptr() as usize, Ordering::SeqCst);
+        uninstall_area(window);
         return Err(format!("OpenGL yüzeyi açılamadı: {err}"));
     }
+    OVERLAY_PTR.store(overlay.as_ptr() as usize, Ordering::SeqCst);
     AREA_PTR.store(area.as_ptr() as usize, Ordering::SeqCst);
     Ok(())
+}
+
+fn uninstall_area(window: &WebviewWindow) {
+    let area_ptr = AREA_PTR.swap(0, Ordering::SeqCst);
+    let overlay_ptr = OVERLAY_PTR.swap(0, Ordering::SeqCst);
+    RENDER_QUEUED.store(false, Ordering::SeqCst);
+    if overlay_ptr == 0 {
+        return;
+    }
+    let Ok(vbox) = window.default_vbox() else {
+        return;
+    };
+    let overlay = unsafe { gtk::Overlay::from_glib_none(overlay_ptr as *mut gtk::ffi::GtkOverlay) };
+    let overlay_children = overlay.children();
+    let mut restored = Vec::new();
+    for child in overlay_children {
+        if child.as_ptr() as usize == area_ptr {
+            continue;
+        }
+        overlay.remove(&child);
+        restored.push(child);
+    }
+    vbox.remove(&overlay);
+    for child in restored {
+        vbox.pack_start(&child, true, true, 0);
+    }
+    vbox.show_all();
 }
 
 fn create_render_context(mpv_ctx: usize) -> Result<(), String> {
@@ -252,7 +332,7 @@ fn draw_frame(area: &gtk::GLArea) {
     area.attach_buffers();
 
     let mut fbo_id = 0;
-    if let Some(get_integerv) = gl_get_integerv(api) {
+    if let Some(get_integerv) = gl_get_integerv() {
         unsafe { get_integerv(GL_DRAW_FRAMEBUFFER_BINDING, &mut fbo_id) };
     }
 
@@ -290,8 +370,16 @@ unsafe extern "C" fn on_mpv_update(_ctx: *mut c_void) {
     if area_ptr == 0 {
         return;
     }
+    if RENDER_QUEUED.swap(true, Ordering::SeqCst) {
+        return;
+    }
     glib::MainContext::default().invoke(move || {
-        let area = gtk::GLArea::from_glib_none(area_ptr as *mut gtk::ffi::GtkGLArea);
+        RENDER_QUEUED.store(false, Ordering::SeqCst);
+        let current_ptr = AREA_PTR.load(Ordering::SeqCst);
+        if current_ptr == 0 || current_ptr != area_ptr {
+            return;
+        }
+        let area = gtk::GLArea::from_glib_none(current_ptr as *mut gtk::ffi::GtkGLArea);
         area.queue_render();
     });
 }
@@ -305,26 +393,54 @@ fn resolve_gl_proc(name: *const c_char) -> *mut c_void {
         return ptr::null_mut();
     }
     if let Some(api) = RENDER_API.get().and_then(|item| item.as_ref().ok()) {
-        let symbol = unsafe { (api.egl_get_proc)(name) };
-        if !symbol.is_null() {
-            return symbol;
+        if let Some(egl_get_proc) = api.egl_get_proc {
+            let symbol = unsafe { egl_get_proc(name) };
+            if !symbol.is_null() {
+                return symbol;
+            }
+        }
+        if let Some(glx_get_proc) = api.glx_get_proc {
+            let symbol = unsafe { glx_get_proc(name) };
+            if !symbol.is_null() {
+                return symbol;
+            }
+        }
+        if let Ok(sym_name) = unsafe { std::ffi::CStr::from_ptr(name) }.to_str() {
+            let bytes = format!("{sym_name}\0");
+            if let Some(ref gl) = api._gl {
+                if let Ok(sym) = unsafe { gl.get::<*mut c_void>(bytes.as_bytes()) } {
+                    let p = *sym;
+                    if !p.is_null() {
+                        return p;
+                    }
+                }
+            }
+            if let Some(ref gles) = api._gles {
+                if let Ok(sym) = unsafe { gles.get::<*mut c_void>(bytes.as_bytes()) } {
+                    let p = *sym;
+                    if !p.is_null() {
+                        return p;
+                    }
+                }
+            }
         }
     }
-    // Core OpenGL entry points are often absent from eglGetProcAddress.
+    // Core OpenGL entry points can live in the process global symbol table.
     unsafe extern "C" {
         fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     }
     unsafe { dlsym(ptr::null_mut(), name) }
 }
 
-fn gl_get_integerv(api: &RenderApi) -> Option<FnGlGetIntegerv> {
-    let _ = api;
-    let symbol = resolve_gl_proc(c"glGetIntegerv".as_ptr());
-    if symbol.is_null() {
-        None
-    } else {
-        Some(unsafe { std::mem::transmute(symbol) })
-    }
+fn gl_get_integerv() -> Option<FnGlGetIntegerv> {
+    *GL_GET_INTEGERV.get_or_init(|| {
+        let symbol = resolve_gl_proc(c"glGetIntegerv".as_ptr());
+        if symbol.is_null() {
+            None
+        } else {
+            Some(unsafe { std::mem::transmute(symbol) })
+        }
+    })
 }
 
 fn render_api() -> Result<&'static RenderApi, String> {
@@ -335,10 +451,30 @@ fn render_api() -> Result<&'static RenderApi, String> {
 }
 
 fn load_render_api() -> Result<RenderApi, String> {
-    let mpv = open_first(&["libmpv.so.2", "libmpv.so.1", "libmpv.so"])
+    let candidates = MpvController::candidate_library_paths();
+    let mpv = open_first_paths(&candidates)
         .map_err(|err| format!("libmpv render arayüzü yüklenemedi: {err}"))?;
-    let egl = open_first(&["libEGL.so.1", "libEGL.so"])
-        .map_err(|err| format!("OpenGL yükleyici açılamadı: {err}"))?;
+
+    let egl = open_first(&["libEGL.so.1", "libEGL.so"]).ok();
+    let gl = open_first(&["libGL.so.1", "libGL.so"]).ok();
+    let gles = open_first(&["libGLESv2.so.2", "libGLESv2.so"]).ok();
+
+    let egl_get_proc = egl.as_ref().and_then(|lib| unsafe {
+        lib.get::<FnGetProc>(b"eglGetProcAddress\0")
+            .ok()
+            .map(|sym| *sym)
+    });
+    let glx_get_proc = gl.as_ref().and_then(|lib| unsafe {
+        lib.get::<FnGetProc>(b"glXGetProcAddressARB\0")
+            .or_else(|_| lib.get::<FnGetProc>(b"glXGetProcAddress\0"))
+            .ok()
+            .map(|sym| *sym)
+    });
+
+    if egl_get_proc.is_none() && glx_get_proc.is_none() && gl.is_none() && gles.is_none() {
+        return Err("OpenGL yükleyici (libEGL / libGL) açılamadı.".to_string());
+    }
+
     unsafe {
         Ok(RenderApi {
             create: *mpv
@@ -359,13 +495,27 @@ fn load_render_api() -> Result<RenderApi, String> {
             set_update: *mpv
                 .get(b"mpv_render_context_set_update_callback\0")
                 .map_err(|_| "mpv_render_context_set_update_callback bulunamadı".to_string())?,
-            egl_get_proc: *egl
-                .get(b"eglGetProcAddress\0")
-                .map_err(|_| "eglGetProcAddress bulunamadı".to_string())?,
+            egl_get_proc,
+            glx_get_proc,
             _mpv: mpv,
             _egl: egl,
+            _gl: gl,
+            _gles: gles,
         })
     }
+}
+
+fn open_first_paths(paths: &[PathBuf]) -> Result<Library, String> {
+    let mut last = String::new();
+    for path in paths {
+        if !path.as_os_str().is_empty() && (path.exists() || path.components().count() == 1) {
+            match unsafe { Library::new(path) } {
+                Ok(lib) => return Ok(lib),
+                Err(err) => last = err.to_string(),
+            }
+        }
+    }
+    Err(last)
 }
 
 fn open_first(names: &[&str]) -> Result<Library, String> {

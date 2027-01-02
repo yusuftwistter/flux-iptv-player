@@ -297,6 +297,15 @@ fn ensure_mpv_numeric_locale() {
     }
 }
 
+#[cfg(all(target_os = "linux", feature = "bundle-libmpv"))]
+fn anchor_bundled_libmpv() -> u64 {
+    unsafe extern "C" {
+        fn mpv_client_api_version() -> u64;
+    }
+    // Keeps DT_NEEDED for libmpv alive under --as-needed so linuxdeploy bundles it into AppImage.
+    unsafe { mpv_client_api_version() }
+}
+
 impl MpvController {
     pub fn new() -> Self {
         Self {
@@ -306,6 +315,9 @@ impl MpvController {
     }
 
     pub fn candidate_library_paths() -> Vec<PathBuf> {
+        #[cfg(all(target_os = "linux", feature = "bundle-libmpv"))]
+        let _ = anchor_bundled_libmpv();
+
         let mut paths = Vec::new();
         #[cfg(target_os = "windows")]
         {
@@ -320,6 +332,26 @@ impl MpvController {
         }
         #[cfg(target_os = "linux")]
         {
+            // Inside an AppImage, prefer bundled libmpv that matches the AppImage's own ABI/libs
+            // before probing host libraries (which can fail against older bundled libs like libnghttp2).
+            if let Some(appdir) = std::env::var_os("APPDIR") {
+                let app_lib = PathBuf::from(appdir).join("usr").join("lib");
+                paths.push(app_lib.join("libmpv.so.2"));
+                paths.push(app_lib.join("libmpv.so.1"));
+                paths.push(app_lib.join("libmpv.so"));
+            }
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    paths.push(dir.join("lib").join("libmpv.so.2"));
+                    paths.push(dir.join("lib").join("libmpv.so.1"));
+                    paths.push(dir.join("lib").join("libmpv.so"));
+                    if let Some(parent) = dir.parent() {
+                        paths.push(parent.join("lib").join("libmpv.so.2"));
+                        paths.push(parent.join("lib").join("libmpv.so.1"));
+                        paths.push(parent.join("lib").join("libmpv.so"));
+                    }
+                }
+            }
             paths.push(PathBuf::from("libmpv.so.2"));
             paths.push(PathBuf::from("libmpv.so.1"));
             paths.push(PathBuf::from("libmpv.so"));
@@ -476,6 +508,7 @@ impl MpvController {
                 "force-window",
                 if render_api { "no" } else { "immediate" },
             );
+            handle.set_option("background", "#000000");
             handle.set_option("background-color", "#000000");
             handle.set_option("keep-open", "always");
             handle.set_option("idle", "yes");
@@ -836,5 +869,23 @@ mod tests {
         assert!(!ver.is_empty(), "expected non-empty mpv-version");
         handle.set_property("start", "+438").expect("start=+438 should succeed");
         handle.set_property("start", "none").expect("start=none should succeed");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_candidates_prioritize_appdir_when_present() {
+        let prev = std::env::var_os("APPDIR");
+        std::env::set_var("APPDIR", "/tmp/flux-test-appdir");
+        let candidates = MpvController::candidate_library_paths();
+        match prev {
+            Some(val) => std::env::set_var("APPDIR", val),
+            None => std::env::remove_var("APPDIR"),
+        }
+        assert_eq!(
+            candidates.first(),
+            Some(&PathBuf::from("/tmp/flux-test-appdir/usr/lib/libmpv.so.2"))
+        );
+        assert!(candidates.contains(&PathBuf::from("/tmp/flux-test-appdir/usr/lib/libmpv.so.1")));
+        assert!(candidates.contains(&PathBuf::from("libmpv.so.2")));
     }
 }

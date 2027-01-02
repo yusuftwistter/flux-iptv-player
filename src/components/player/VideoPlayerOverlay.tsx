@@ -163,9 +163,19 @@ export const VideoPlayerOverlay: React.FC = () => {
     setNextEpCountdown(null);
   }, [activeMedia?.streamUrl]);
 
-  // Automatic 3-second retry on live stream drop (up to 3 attempts)
+  // Automatic 3-second retry on live stream drop (up to 3 attempts), skipping permanent codec/engine errors
   useEffect(() => {
-    if (!isPlayerOpen || !player.error || activeMedia?.mode !== 'live' || retryCount >= 3) {
+    const permanentEngineError = Boolean(
+      player.error &&
+        /libmpv|desteklenmiyor|oynatamadı/i.test(player.error),
+    );
+    if (
+      !isPlayerOpen ||
+      !player.error ||
+      permanentEngineError ||
+      activeMedia?.mode !== 'live' ||
+      retryCount >= 3
+    ) {
       setRetryCountdown(null);
       return;
     }

@@ -25,15 +25,21 @@ trap 'rm -rf "$WORKDIR"' EXIT
 mkdir -p "$WORKDIR/stage/usr/bin" \
   "$WORKDIR/stage/usr/lib/flux-iptv-player/llama" \
   "$WORKDIR/stage/usr/share/applications" \
+  "$WORKDIR/stage/usr/share/icons/hicolor/32x32/apps" \
   "$WORKDIR/stage/usr/share/icons/hicolor/128x128/apps" \
+  "$WORKDIR/stage/usr/share/icons/hicolor/256x256/apps" \
   "$WORKDIR/stage/usr/share/pixmaps"
 
 install -Dm755 "$BIN" "$WORKDIR/stage/usr/bin/flux-iptv-player"
 if [[ -x "$ROOT/src-tauri/lib/llama/llama-server" ]]; then
   cp -a "$ROOT/src-tauri/lib/llama/." "$WORKDIR/stage/usr/lib/flux-iptv-player/llama/"
 fi
+install -Dm644 "$ROOT/src-tauri/icons/32x32.png" \
+  "$WORKDIR/stage/usr/share/icons/hicolor/32x32/apps/flux-iptv-player.png"
 install -Dm644 "$ROOT/src-tauri/icons/128x128.png" \
   "$WORKDIR/stage/usr/share/icons/hicolor/128x128/apps/flux-iptv-player.png"
+install -Dm644 "$ROOT/src-tauri/icons/128x128@2x.png" \
+  "$WORKDIR/stage/usr/share/icons/hicolor/256x256/apps/flux-iptv-player.png"
 install -Dm644 "$ROOT/src-tauri/icons/128x128.png" \
   "$WORKDIR/stage/usr/share/pixmaps/flux-iptv-player.png"
 

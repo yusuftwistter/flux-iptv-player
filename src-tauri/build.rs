@@ -36,5 +36,10 @@ fn main() {
         compress_asset(&mpv_src, &out_dir.join("libmpv-2.dll.gz"));
     }
 
+    #[cfg(all(target_os = "linux", feature = "bundle-libmpv"))]
+    {
+        println!("cargo:rustc-link-lib=mpv");
+    }
+
     tauri_build::build()
 }

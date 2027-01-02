@@ -383,6 +383,29 @@ class FluxPlayerEngine {
 
     const isHls = opts.url.toLowerCase().includes('.m3u8') || opts.url.toLowerCase().includes('m3u8');
     let networkRetries = 0;
+    let mediaRetries = 0;
+
+    const webUnsupportedError = () =>
+      this.mpvInitFailureReason
+        ? `Tarayıcı motoru bu yayını oynatamadı. libmpv motoru başlatılamadı (${this.mpvInitFailureReason}).`
+        : 'Tarayıcı motoru bu yayın formatını oynatamadı. MPEG-TS / H.265 / AC3 yayınlar için libmpv motoru gereklidir.';
+
+    const safePlay = () => {
+      video.play().catch((err: unknown) => {
+        if (seq !== this.loadSeq) return;
+        const name = err instanceof Error ? err.name : '';
+        if (name === 'AbortError') return;
+        if (name === 'NotSupportedError') {
+          this.clearLoadWatchdog();
+          this.cleanupWeb();
+          this.emit({
+            paused: true,
+            buffering: false,
+            error: webUnsupportedError(),
+          });
+        }
+      });
+    };
 
     if (isHls && Hls.isSupported()) {
       const hls = new Hls({
@@ -406,7 +429,7 @@ class FluxPlayerEngine {
         if (!opts.isLive) {
           video.currentTime = Math.max(0, opts.startSec ?? 0);
         }
-        video.play().catch(() => {});
+        safePlay();
         this.updateWebTracks();
       });
 
@@ -418,13 +441,19 @@ class FluxPlayerEngine {
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR && opts.settings.autoReconnect && networkRetries < 3) {
           networkRetries += 1;
           hls.startLoad();
-        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
+          mediaRetries += 1;
           hls.recoverMediaError();
         } else {
           this.clearLoadWatchdog();
+          this.cleanupWeb();
           this.emit({
+            paused: true,
             buffering: false,
-            error: translateHlsError(data.details),
+            error:
+              data.type === Hls.ErrorTypes.MEDIA_ERROR
+                ? webUnsupportedError()
+                : translateHlsError(data.details),
           });
         }
       });
@@ -435,12 +464,13 @@ class FluxPlayerEngine {
         video.addEventListener(
           'loadedmetadata',
           () => {
+            if (seq !== this.loadSeq) return;
             video.currentTime = startAt;
           },
           { once: true },
         );
       }
-      video.play().catch(() => {});
+      safePlay();
     }
 
     video.onplaying = () => {
@@ -449,32 +479,50 @@ class FluxPlayerEngine {
       this.loadTimedOut = false;
       this.emit({ paused: false, buffering: false, error: null });
     };
-    video.onpause = () => this.emit({ paused: true });
-    video.onwaiting = () => this.emit({ buffering: true });
+    video.oncanplay = () => {
+      if (seq !== this.loadSeq || video.paused) return;
+      this.clearLoadWatchdog();
+      this.loadTimedOut = false;
+      this.emit({ buffering: false, error: null });
+    };
+    video.onpause = () => {
+      if (seq !== this.loadSeq) return;
+      this.emit({ paused: true });
+    };
+    video.onwaiting = () => {
+      if (seq !== this.loadSeq) return;
+      this.emit({ buffering: true });
+    };
     video.onerror = () => {
       if (seq !== this.loadSeq) return;
       this.clearLoadWatchdog();
+      this.cleanupWeb();
       this.emit({
+        paused: true,
         buffering: false,
-        error:
-          this.mpvInitFailureReason ??
-          'Tarayıcı motoru bu yayın formatını oynatamadı. MPEG-TS / H.265 / AC3 yayınlar için libmpv motoru gereklidir.',
+        error: webUnsupportedError(),
       });
     };
 
     this.webTimer = setInterval(() => {
-      if (!this.videoEl) return;
+      if (!this.videoEl || seq !== this.loadSeq) return;
       const v = this.videoEl;
       const pos = Number.isFinite(v.currentTime) ? v.currentTime : 0;
       const dur = Number.isFinite(v.duration) && v.duration !== Infinity ? v.duration : 0;
       const level = this.hls?.levels?.[this.hls.currentLevel];
       const width = v.videoWidth || level?.width || 0;
       const height = v.videoHeight || level?.height || 0;
+      const playingReady = !v.paused && v.readyState >= 3 && (pos > 0 || width > 0);
+      if (playingReady) {
+        this.clearLoadWatchdog();
+        this.loadTimedOut = false;
+      }
 
       this.emit({
         timePos: pos,
         duration: dur,
         paused: v.paused,
+        ...(playingReady ? { buffering: false } : {}),
         volume: Math.round(v.volume * 100),
         muted: v.muted,
         speed: v.playbackRate,
@@ -646,6 +694,11 @@ class FluxPlayerEngine {
       this.hls = null;
     }
     if (this.videoEl) {
+      this.videoEl.onplaying = null;
+      this.videoEl.oncanplay = null;
+      this.videoEl.onpause = null;
+      this.videoEl.onwaiting = null;
+      this.videoEl.onerror = null;
       this.videoEl.pause();
       this.videoEl.removeAttribute('src');
       this.videoEl.load();

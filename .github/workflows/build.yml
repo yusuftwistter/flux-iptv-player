@@ -18,7 +18,7 @@ jobs:
           - platform: windows-latest
             args: '--bundles nsis,msi'
           - platform: ubuntu-22.04
-            args: '--bundles deb,appimage,rpm'
+            args: '--bundles deb,rpm'
 
     runs-on: ${{ matrix.platform }}
     steps:
@@ -65,7 +65,7 @@ jobs:
       - name: Run Rust Unit Tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
-      - name: Build Tauri Bundle (Windows NSIS/MSI & Linux deb/AppImage/rpm)
+      - name: Build Tauri Bundle (Windows NSIS/MSI & Linux deb/rpm)
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -81,6 +81,24 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+
+      - name: Build Linux AppImage with Bundled libmpv
+        if: matrix.platform == 'ubuntu-22.04'
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: 'Flux IPTV Player v__VERSION__'
+          releaseBody: |
+            Windows: NSIS `.exe` ve `.msi`
+            Ubuntu / Debian: `.deb`
+            Fedora / RPM: `.rpm`
+            Arch Linux: `.pkg.tar.zst`
+            Diğer Linux dağıtımları: `.AppImage`
+          releaseDraft: false
+          prerelease: false
+          args: '--bundles appimage --features bundle-libmpv'
 
   build-arch:
     needs: build-tauri

@@ -105,10 +105,68 @@ fn setup_windows_libmpv() {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn resolve_linux_app_id() -> String {
+    let mut search_dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(data_home) = dirs::data_local_dir() {
+        search_dirs.push(data_home.join("applications"));
+    }
+    search_dirs.push(std::path::PathBuf::from("/usr/local/share/applications"));
+    search_dirs.push(std::path::PathBuf::from("/usr/share/applications"));
+
+    if search_dirs
+        .iter()
+        .any(|dir| dir.join("flux-iptv-player.desktop").exists())
+    {
+        return "flux-iptv-player".to_string();
+    }
+    if search_dirs.iter().any(|dir| {
+        dir.join("Flux IPTV Player.desktop").exists() || dir.join("fluxiptv.desktop").exists()
+    }) {
+        return "fluxiptv".to_string();
+    }
+    if let Some(appimage) = std::env::var_os("APPIMAGE") {
+        if let Some(stem) = std::path::Path::new(&appimage)
+            .file_stem()
+            .and_then(|s| s.to_str())
+        {
+            if stem.eq_ignore_ascii_case("flux-iptv-player") {
+                return "flux-iptv-player".to_string();
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(stem) = exe.file_stem().and_then(|s| s.to_str()) {
+            if !stem.is_empty() {
+                return stem.to_string();
+            }
+        }
+    }
+    "flux-iptv-player".to_string()
+}
+
+#[cfg(target_os = "linux")]
+fn configure_linux_app_id() {
+    let app_id = resolve_linux_app_id();
+    gtk::glib::set_prgname(Some(&app_id));
+    if let Ok(c_id) = std::ffi::CString::new(app_id) {
+        unsafe extern "C" {
+            fn gdk_set_program_class(program_class: *const std::ffi::c_char);
+        }
+        // Safe to call before gtk_init: sets gdk_progclass so Wayland xdg_toplevel app_id
+        // matches the installed .desktop file instead of defaulting to capitalized argv[0].
+        unsafe {
+            gdk_set_program_class(c_id.as_ptr());
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "windows")]
     setup_windows_libmpv();
+    #[cfg(target_os = "linux")]
+    configure_linux_app_id();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -140,6 +198,16 @@ pub fn run() {
             if let Some(icon) = app.default_window_icon().cloned() {
                 for window in app.webview_windows().values() {
                     let _ = window.set_icon(icon.clone());
+                }
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let icon_name = resolve_linux_app_id();
+                for window in app.webview_windows().values() {
+                    if let Ok(gtk_win) = window.gtk_window() {
+                        use gtk::prelude::GtkWindowExt;
+                        gtk_win.set_icon_name(Some(&icon_name));
+                    }
                 }
             }
             if let Some(window) = app.get_webview_window("main") {

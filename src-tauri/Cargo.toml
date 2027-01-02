@@ -1,6 +1,6 @@
 [package]
 name = "fluxiptv"
-version = "1.1.0"
+version = "1.1.1"
 description = "Professional Cross-Platform IPTV Player for Windows and Linux"
 authors = ["FluxIPTV"]
 edition = "2021"
@@ -12,6 +12,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 # Used for production builds where Vite dev server is not running
 custom-protocol = ["tauri/custom-protocol"]
+# Links libmpv directly so AppImage's linuxdeploy bundles libmpv and its matching codecs
+bundle-libmpv = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
