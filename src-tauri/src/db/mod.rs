@@ -92,7 +92,9 @@ impl Database {
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
             PRAGMA foreign_keys = ON;
-            PRAGMA cache_size = -16000;
+            PRAGMA cache_size = -32000;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA mmap_size = 134217728;
             ",
         )
         .map_err(|_| "Veritabanı yapılandırma hatası.".to_string())?;
@@ -168,6 +170,8 @@ impl Database {
             );
             CREATE INDEX IF NOT EXISTS idx_channels_profile_cat
                 ON channels(profile_id, category_id);
+            CREATE INDEX IF NOT EXISTS idx_channels_profile_num
+                ON channels(profile_id, num, name);
             CREATE INDEX IF NOT EXISTS idx_channels_profile_archive
                 ON channels(profile_id, tv_archive);
             CREATE INDEX IF NOT EXISTS idx_channels_epg_id
@@ -233,6 +237,8 @@ impl Database {
                 ON epg_programs(profile_id, channel_epg_id, start_ts, end_ts);
             CREATE INDEX IF NOT EXISTS idx_epg_stream_time
                 ON epg_programs(profile_id, stream_id, start_ts, end_ts);
+            CREATE INDEX IF NOT EXISTS idx_epg_profile_time
+                ON epg_programs(profile_id, start_ts, end_ts);
 
             CREATE TABLE IF NOT EXISTS watch_progress (
                 id TEXT PRIMARY KEY,
@@ -252,6 +258,8 @@ impl Database {
             );
             CREATE INDEX IF NOT EXISTS idx_watch_progress_updated
                 ON watch_progress(profile_id, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_watch_progress_lookup
+                ON watch_progress(profile_id, item_type, item_id);
 
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
@@ -287,6 +295,7 @@ impl Database {
         )
         .map_err(|_| "Veritabanı tabloları oluşturulamadı.".to_string())?;
         Self::ensure_search_columns(&conn)?;
+        self.collapse_duplicate_progress(&conn)?;
         Ok(())
     }
 
@@ -322,6 +331,19 @@ impl Database {
             )
             .map_err(|e| e.to_string())?;
         }
+        conn.execute_batch(
+            "
+            CREATE INDEX IF NOT EXISTS idx_vod_profile_norm_year
+                ON vod_items(profile_id, name_norm, year);
+            CREATE INDEX IF NOT EXISTS idx_vod_profile_cat_norm_year
+                ON vod_items(profile_id, category_id, name_norm, year);
+            CREATE INDEX IF NOT EXISTS idx_series_profile_norm_year
+                ON series_items(profile_id, name_norm, year);
+            CREATE INDEX IF NOT EXISTS idx_series_profile_cat_norm_year
+                ON series_items(profile_id, category_id, name_norm, year);
+            ",
+        )
+        .map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -779,29 +801,48 @@ impl Database {
 
     pub fn list_categories(&self, profile_id: &str, kind: &str) -> Result<Vec<Category>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let count_sql = match kind {
-            "live" => "SELECT COUNT(*) FROM channels WHERE profile_id = c.profile_id AND category_id = c.category_id",
-            "vod" => "SELECT COUNT(*) FROM vod_items WHERE profile_id = c.profile_id AND category_id = c.category_id",
-            "series" => "SELECT COUNT(*) FROM series_items WHERE profile_id = c.profile_id AND category_id = c.category_id",
-            _ => "SELECT 0",
+        let mut counts: HashMap<String, i64> = HashMap::new();
+        let count_table = match kind {
+            "live" => Some("channels"),
+            "vod" => Some("vod_items"),
+            "series" => Some("series_items"),
+            _ => None,
         };
-        let query = format!(
-            "SELECT c.id, c.profile_id, c.category_id, c.name, c.kind, c.sort_order, ({count_sql}) as cnt
-             FROM categories c
-             WHERE c.profile_id = ?1 AND c.kind = ?2
-             ORDER BY c.sort_order ASC, c.name ASC"
-        );
-        let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
+        if let Some(table) = count_table {
+            let mut cstmt = conn
+                .prepare(&format!(
+                    "SELECT category_id, COUNT(*) FROM {table} WHERE profile_id = ?1 GROUP BY category_id"
+                ))
+                .map_err(|e| e.to_string())?;
+            let crows = cstmt
+                .query_map(params![profile_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })
+                .map_err(|e| e.to_string())?;
+            for pair in crows.flatten() {
+                counts.insert(pair.0, pair.1);
+            }
+        }
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, profile_id, category_id, name, kind, sort_order
+                 FROM categories
+                 WHERE profile_id = ?1 AND kind = ?2
+                 ORDER BY sort_order ASC, name ASC",
+            )
+            .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![profile_id, kind], |row| {
+                let category_id: String = row.get(2)?;
+                let item_count = *counts.get(&category_id).unwrap_or(&0);
                 Ok(Category {
                     id: row.get(0)?,
                     profile_id: row.get(1)?,
-                    category_id: row.get(2)?,
+                    category_id,
                     name: row.get(3)?,
                     kind: row.get(4)?,
                     sort_order: row.get(5)?,
-                    item_count: row.get(6)?,
+                    item_count,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -874,10 +915,9 @@ impl Database {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
 
-        // Hydrate current & next EPG program efficiently for active timestamp
+        // Hydrate current EPG program efficiently for active timestamp
         let now = Utc::now().timestamp();
         let mut cur_map: HashMap<String, EpgProgram> = HashMap::new();
-        let mut next_map: HashMap<String, EpgProgram> = HashMap::new();
 
         {
             let mut epg_stmt = conn
@@ -914,60 +954,15 @@ impl Database {
             }
         }
 
-        {
-            let mut next_stmt = conn
-                .prepare(
-                    "SELECT id, profile_id, channel_epg_id, stream_id, title, description,
-                            start_ts, end_ts, has_archive, lang
-                     FROM epg_programs
-                     WHERE profile_id = ?1 AND start_ts > ?2 AND start_ts <= ?3
-                     ORDER BY start_ts ASC",
-                )
-                .map_err(|e| e.to_string())?;
-            let rows = next_stmt
-                .query_map(params![profile_id, now, now + 14400], |r| {
-                    Ok(EpgProgram {
-                        id: r.get(0)?,
-                        profile_id: r.get(1)?,
-                        channel_epg_id: r.get(2)?,
-                        stream_id: r.get(3)?,
-                        title: r.get(4)?,
-                        description: r.get(5)?,
-                        start_ts: r.get(6)?,
-                        end_ts: r.get(7)?,
-                        has_archive: r.get::<_, i64>(8)? != 0,
-                        lang: r.get(9)?,
-                    })
-                })
-                .map_err(|e| e.to_string())?;
-            for prog in rows.flatten() {
-                if let Some(sid) = &prog.stream_id {
-                    next_map
-                        .entry(format!("sid:{sid}"))
-                        .or_insert_with(|| prog.clone());
-                }
-                if !prog.channel_epg_id.is_empty() {
-                    next_map
-                        .entry(format!("epg:{}", prog.channel_epg_id.to_lowercase()))
-                        .or_insert(prog);
-                }
+        if !cur_map.is_empty() {
+            for ch in &mut channels {
+                let sid_key = format!("sid:{}", ch.stream_id);
+                ch.current_program = cur_map.get(&sid_key).cloned().or_else(|| {
+                    ch.epg_channel_id
+                        .as_ref()
+                        .and_then(|e| cur_map.get(&format!("epg:{}", e.to_lowercase())).cloned())
+                });
             }
-        }
-
-        for ch in &mut channels {
-            let sid_key = format!("sid:{}", ch.stream_id);
-            let epg_key = ch
-                .epg_channel_id
-                .as_ref()
-                .map(|e| format!("epg:{}", e.to_lowercase()));
-            ch.current_program = cur_map
-                .get(&sid_key)
-                .cloned()
-                .or_else(|| epg_key.as_ref().and_then(|k| cur_map.get(k).cloned()));
-            ch.next_program = next_map
-                .get(&sid_key)
-                .cloned()
-                .or_else(|| epg_key.as_ref().and_then(|k| next_map.get(k).cloned()));
         }
 
         Ok(channels)
@@ -1375,7 +1370,6 @@ impl Database {
             .map_err(|e| e.to_string())?;
         let mut items = rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
         drop(stmt);
-        self.collapse_duplicate_progress(&conn)?;
         let progress = self.series_progress_map(&conn, profile_id)?;
         for item in &mut items {
             if let Some((position, duration, label)) = progress.get(&item.series_id) {
@@ -1460,7 +1454,6 @@ impl Database {
             },
         )
         .map_err(|_| "Dizi bilgisi bulunamadı.".to_string())?;
-        self.collapse_duplicate_progress(&conn)?;
         if let Some((position, duration, label)) = self
             .series_progress_map(&conn, profile_id)?
             .get(series_id)
@@ -1898,10 +1891,56 @@ impl Database {
         to_ts: i64,
         limit: i64,
     ) -> Result<Vec<EpgGridRow>, String> {
-        let channels = self.list_channels(profile_id, category_id, None, false, false)?;
-        let selected: Vec<Channel> = channels.into_iter().take(limit.clamp(10, 120) as usize).collect();
-
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let lim = limit.clamp(10, 120);
+        let mut ch_sql = String::from(
+            "SELECT id, profile_id, stream_id, name, category_id, logo, stream_url,
+                    epg_channel_id, tv_archive, tv_archive_duration, catchup_type,
+                    catchup_source, catchup_days, is_favorite, num
+             FROM channels WHERE profile_id = ?1",
+        );
+        let mut ch_binds: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(profile_id.to_string())];
+        if let Some(cat) = category_id {
+            if !cat.is_empty() && cat != "ALL" {
+                ch_binds.push(Box::new(cat.to_string()));
+                ch_sql.push_str(&format!(" AND category_id = ?{}", ch_binds.len()));
+            }
+        }
+        ch_binds.push(Box::new(lim));
+        ch_sql.push_str(&format!(" ORDER BY num ASC, name ASC LIMIT ?{}", ch_binds.len()));
+        let ch_refs: Vec<&dyn rusqlite::ToSql> = ch_binds.iter().map(|b| b.as_ref()).collect();
+        let mut ch_stmt = conn.prepare(&ch_sql).map_err(|e| e.to_string())?;
+        let selected: Vec<Channel> = ch_stmt
+            .query_map(ch_refs.as_slice(), |row| {
+                Ok(Channel {
+                    id: row.get(0)?,
+                    profile_id: row.get(1)?,
+                    stream_id: row.get(2)?,
+                    name: row.get(3)?,
+                    category_id: row.get(4)?,
+                    logo: row.get(5)?,
+                    stream_url: row.get(6)?,
+                    epg_channel_id: row.get(7)?,
+                    tv_archive: row.get::<_, i64>(8)? != 0,
+                    tv_archive_duration: row.get(9)?,
+                    catchup_type: row.get(10)?,
+                    catchup_source: row.get(11)?,
+                    catchup_days: row.get(12)?,
+                    is_favorite: row.get::<_, i64>(13)? != 0,
+                    num: row.get(14)?,
+                    current_program: None,
+                    next_program: None,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        drop(ch_stmt);
+
+        if selected.is_empty() {
+            return Ok(Vec::new());
+        }
+
         let mut stmt = conn
             .prepare(
                 "SELECT id, profile_id, channel_epg_id, stream_id, title, description,

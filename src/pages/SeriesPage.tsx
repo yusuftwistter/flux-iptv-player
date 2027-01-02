@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { ArrowLeft, CheckCircle2, Clapperboard, Play, RotateCcw, Search, Star } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { formatDuration } from '@/utils/format';
@@ -32,7 +33,30 @@ export const SeriesPage: React.FC = () => {
     toggleFavorite,
     toggleWatched,
     settings,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      seriesCategories: s.seriesCategories,
+      selectedSeriesCategory: s.selectedSeriesCategory,
+      setSelectedSeriesCategory: s.setSelectedSeriesCategory,
+      seriesSearch: s.seriesSearch,
+      setSeriesSearch: s.setSeriesSearch,
+      seriesOnlyFavorites: s.seriesOnlyFavorites,
+      setSeriesOnlyFavorites: s.setSeriesOnlyFavorites,
+      seriesSort: s.seriesSort,
+      setSeriesSort: s.setSeriesSort,
+      seriesHasMore: s.seriesHasMore,
+      loadSeriesItems: s.loadSeriesItems,
+      seriesItems: s.seriesItems,
+      selectedSeriesDetail: s.selectedSeriesDetail,
+      loadingSeriesDetail: s.loadingSeriesDetail,
+      openSeriesDetail: s.openSeriesDetail,
+      closeSeriesDetail: s.closeSeriesDetail,
+      playEpisode: s.playEpisode,
+      toggleFavorite: s.toggleFavorite,
+      toggleWatched: s.toggleWatched,
+      settings: s.settings,
+    })),
+  );
 
   const [activeSeasonNum, setActiveSeasonNum] = useState<number | null>(null);
   const [trailerOpen, setTrailerOpen] = useState(false);
@@ -463,7 +487,7 @@ export const SeriesPage: React.FC = () => {
                 <div
                   key={sr.id}
                   onClick={() => void openSeriesDetail(sr)}
-                  className="group cursor-pointer overflow-hidden rounded-2xl border border-slate-800/80 bg-slate-900/60 transition hover:border-purple-500/60 hover:-translate-y-0.5"
+                  className="perf-poster-card group cursor-pointer overflow-hidden rounded-2xl border border-slate-800/80 bg-slate-900/60 transition hover:border-purple-500/60 hover:-translate-y-0.5"
                 >
                   <div className="relative aspect-[2/3] w-full overflow-hidden bg-slate-950">
                     {sr.poster ? (
@@ -471,6 +495,7 @@ export const SeriesPage: React.FC = () => {
                         src={sr.poster}
                         alt={sr.name}
                         loading="lazy"
+                        decoding="async"
                         className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
                       />
                     ) : (
@@ -479,7 +504,7 @@ export const SeriesPage: React.FC = () => {
                       </div>
                     )}
                     {sr.rating && (
-                      <span className="absolute left-2 top-2 rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] font-bold text-amber-400 backdrop-blur">
+                      <span className="absolute left-2 top-2 rounded-md bg-black/80 px-1.5 py-0.5 text-[10px] font-bold text-amber-400">
                         ★ {sr.rating}
                       </span>
                     )}
@@ -488,7 +513,7 @@ export const SeriesPage: React.FC = () => {
                         e.stopPropagation();
                         void toggleFavorite('series', sr.id);
                       }}
-                      className={`absolute right-2 top-2 rounded-lg bg-black/60 p-1.5 backdrop-blur ${
+                      className={`absolute right-2 top-2 rounded-lg bg-black/75 p-1.5 ${
                         sr.isFavorite ? 'text-amber-400' : 'text-slate-300 hover:text-white'
                       }`}
                     >

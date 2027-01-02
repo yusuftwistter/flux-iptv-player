@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, isTauriRuntime } from '@/services/api';
 
-/** Tracks the desktop mute badge for this app, including the taskbar speaker button. */
-export function useSystemAudioMute(): {
+function isLinuxDesktop(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /linux/i.test(navigator.userAgent || navigator.platform || '');
+}
+
+/**
+ * Tracks the Linux desktop mute badge for this app (e.g. taskbar speaker button).
+ * Polls only while audio playback is active and never spawns overlapping requests.
+ */
+export function useSystemAudioMute(enabled = true): {
   systemMuted: boolean | null;
   noteLocalMuteChange: () => void;
 } {
@@ -10,36 +18,46 @@ export function useSystemAudioMute(): {
   const ignoreUntilRef = useRef(0);
 
   useEffect(() => {
-    if (!isTauriRuntime()) return;
+    if (!enabled || !isTauriRuntime() || !isLinuxDesktop()) {
+      setSystemMuted(null);
+      return;
+    }
     let cancelled = false;
+    let inFlight = false;
 
     const read = () => {
+      if (cancelled || inFlight || document.hidden) return;
+      if (Date.now() < ignoreUntilRef.current) return;
+      inFlight = true;
       void api
         .appAudioMuted()
         .then((muted) => {
           if (cancelled || muted === null) return;
           if (Date.now() < ignoreUntilRef.current) return;
-          setSystemMuted(muted);
+          setSystemMuted((prev) => (prev === muted ? prev : muted));
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+        });
     };
 
     read();
-    const timer = window.setInterval(read, 350);
+    const timer = window.setInterval(read, 1200);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, []);
+  }, [enabled]);
 
   const noteLocalMuteChange = useCallback(() => {
-    ignoreUntilRef.current = Date.now() + 900;
+    ignoreUntilRef.current = Date.now() + 1400;
   }, []);
 
   return { systemMuted, noteLocalMuteChange };
 }
 
 export function syncSystemAudioMute(muted: boolean): void {
-  if (!isTauriRuntime()) return;
+  if (!isTauriRuntime() || !isLinuxDesktop()) return;
   void api.setAppAudioMuted(muted).catch(() => {});
 }

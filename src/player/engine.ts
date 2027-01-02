@@ -44,7 +44,7 @@ export function webStreamUrl(url: string): string {
 }
 
 class FluxPlayerEngine {
-  private engineType: 'libmpv' | 'hls-web' = 'hls-web';
+  private engineType: 'libmpv' | 'hls-web' = isTauriRuntime() ? 'libmpv' : 'hls-web';
   private mpvInitialized = false;
   private mpvInitAttempted = false;
   private mpvPollTimer: ReturnType<typeof setInterval> | null = null;
@@ -138,8 +138,15 @@ class FluxPlayerEngine {
     return 'hls-web';
   }
 
+  private stopMpvPolling(): void {
+    if (this.mpvPollTimer) {
+      clearInterval(this.mpvPollTimer);
+      this.mpvPollTimer = null;
+    }
+  }
+
   private startMpvPolling(): void {
-    if (this.mpvPollTimer) clearInterval(this.mpvPollTimer);
+    this.stopMpvPolling();
     let busy = false;
     let tick = 0;
     this.mpvPollTimer = setInterval(async () => {
@@ -147,7 +154,7 @@ class FluxPlayerEngine {
       busy = true;
       tick += 1;
       try {
-        const wantDetails = !this.detailsLoadedForCurrentStream || tick % 6 === 0;
+        const wantDetails = !this.detailsLoadedForCurrentStream || tick % 12 === 0;
         const st = await api.mpvGetState(wantDetails);
         if (!st.initialized) return;
 
@@ -278,6 +285,7 @@ class FluxPlayerEngine {
     if (seq !== this.loadSeq) return;
 
     if (engine === 'libmpv') {
+      this.startMpvPolling();
       const candidates = [opts.url, webStreamUrl(opts.url)].filter(
         (url, index, all) => all.indexOf(url) === index,
       );
@@ -671,6 +679,7 @@ class FluxPlayerEngine {
     this.loadSeq += 1;
     this.loadTimedOut = false;
     this.clearLoadWatchdog();
+    this.stopMpvPolling();
     if (this.engineType === 'libmpv') {
       await api.mpvStop().catch(() => {});
     }

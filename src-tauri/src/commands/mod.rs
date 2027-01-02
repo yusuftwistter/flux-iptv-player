@@ -319,24 +319,30 @@ pub async fn sync_epg(
 // ─── Categories, Channels, EPG & Catch-up ───────────────────────────────────
 
 #[tauri::command]
-pub fn get_profile_stats(
+pub async fn get_profile_stats(
     state: State<'_, AppState>,
     profile_id: String,
 ) -> Result<ProfileStats, String> {
-    state.db.get_profile_stats(&profile_id)
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || db.get_profile_stats(&profile_id))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn list_categories(
+pub async fn list_categories(
     state: State<'_, AppState>,
     profile_id: String,
     kind: String,
 ) -> Result<Vec<Category>, String> {
-    state.db.list_categories(&profile_id, &kind)
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || db.list_categories(&profile_id, &kind))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn list_channels(
+pub async fn list_channels(
     state: State<'_, AppState>,
     profile_id: String,
     category_id: Option<String>,
@@ -344,13 +350,18 @@ pub fn list_channels(
     only_favorites: bool,
     only_catchup: bool,
 ) -> Result<Vec<Channel>, String> {
-    state.db.list_channels(
-        &profile_id,
-        category_id.as_deref(),
-        search.as_deref(),
-        only_favorites,
-        only_catchup,
-    )
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        db.list_channels(
+            &profile_id,
+            category_id.as_deref(),
+            search.as_deref(),
+            only_favorites,
+            only_catchup,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -439,7 +450,7 @@ pub fn resolve_catchup(
 // ─── VOD, Series, Favorites & Continue Watching ─────────────────────────────
 
 #[tauri::command]
-pub fn list_vod_items(
+pub async fn list_vod_items(
     state: State<'_, AppState>,
     profile_id: String,
     category_id: Option<String>,
@@ -449,19 +460,24 @@ pub fn list_vod_items(
     limit: Option<i64>,
     offset: Option<i64>,
 ) -> Result<Vec<VodItem>, String> {
-    state.db.list_vod_items(
-        &profile_id,
-        category_id.as_deref(),
-        search.as_deref(),
-        only_favorites,
-        sort_by.as_deref(),
-        limit,
-        offset,
-    )
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        db.list_vod_items(
+            &profile_id,
+            category_id.as_deref(),
+            search.as_deref(),
+            only_favorites,
+            sort_by.as_deref(),
+            limit,
+            offset,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn list_series_items(
+pub async fn list_series_items(
     state: State<'_, AppState>,
     profile_id: String,
     category_id: Option<String>,
@@ -471,15 +487,20 @@ pub fn list_series_items(
     limit: Option<i64>,
     offset: Option<i64>,
 ) -> Result<Vec<SeriesItem>, String> {
-    state.db.list_series_items(
-        &profile_id,
-        category_id.as_deref(),
-        search.as_deref(),
-        only_favorites,
-        sort_by.as_deref(),
-        limit,
-        offset,
-    )
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        db.list_series_items(
+            &profile_id,
+            category_id.as_deref(),
+            search.as_deref(),
+            only_favorites,
+            sort_by.as_deref(),
+            limit,
+            offset,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -647,8 +668,15 @@ pub fn mpv_stop(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn mpv_get_state(state: State<'_, AppState>, include_details: Option<bool>) -> MpvStateSnapshot {
-    state.mpv.get_state(include_details.unwrap_or(false))
+pub async fn mpv_get_state(
+    state: State<'_, AppState>,
+    include_details: Option<bool>,
+) -> Result<MpvStateSnapshot, String> {
+    let mpv = Arc::clone(&state.mpv);
+    let details = include_details.unwrap_or(false);
+    tokio::task::spawn_blocking(move || mpv.get_state(details))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -699,7 +727,7 @@ pub fn list_hidden_categories(
 }
 
 #[tauri::command]
-pub fn get_epg_grid(
+pub async fn get_epg_grid(
     state: State<'_, AppState>,
     profile_id: String,
     category_id: Option<String>,
@@ -707,13 +735,18 @@ pub fn get_epg_grid(
     to_ts: i64,
     limit: Option<i64>,
 ) -> Result<Vec<EpgGridRow>, String> {
-    state.db.get_epg_grid(
-        &profile_id,
-        category_id.as_deref(),
-        from_ts,
-        to_ts,
-        limit.unwrap_or(60),
-    )
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        db.get_epg_grid(
+            &profile_id,
+            category_id.as_deref(),
+            from_ts,
+            to_ts,
+            limit.unwrap_or(60),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

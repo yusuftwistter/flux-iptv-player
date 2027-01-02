@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   CheckCircle2,
   Clapperboard,
@@ -49,7 +50,37 @@ export const VodPage: React.FC = () => {
     settings,
     pinUnlocked,
     unlockParentalPin,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      vodCategories: s.vodCategories,
+      selectedVodCategory: s.selectedVodCategory,
+      setSelectedVodCategory: s.setSelectedVodCategory,
+      vodSearch: s.vodSearch,
+      setVodSearch: s.setVodSearch,
+      vodOnlyFavorites: s.vodOnlyFavorites,
+      setVodOnlyFavorites: s.setVodOnlyFavorites,
+      vodSort: s.vodSort,
+      setVodSort: s.setVodSort,
+      vodHasMore: s.vodHasMore,
+      loadVodItems: s.loadVodItems,
+      vodItems: s.vodItems,
+      selectedVod: s.selectedVod,
+      selectedVodDetail: s.selectedVodDetail,
+      loadingVodDetail: s.loadingVodDetail,
+      openVodDetail: s.openVodDetail,
+      closeVodDetail: s.closeVodDetail,
+      playVod: s.playVod,
+      toggleFavorite: s.toggleFavorite,
+      toggleWatched: s.toggleWatched,
+      continueWatching: s.continueWatching,
+      removeContinueWatching: s.removeContinueWatching,
+      hiddenCategories: s.hiddenCategories,
+      toggleCategoryHidden: s.toggleCategoryHidden,
+      settings: s.settings,
+      pinUnlocked: s.pinUnlocked,
+      unlockParentalPin: s.unlockParentalPin,
+    })),
+  );
 
   const [trailerOpen, setTrailerOpen] = useState(false);
   const [showHiddenCats, setShowHiddenCats] = useState(false);
@@ -209,7 +240,7 @@ export const VodPage: React.FC = () => {
                       setTrailerOpen(false);
                       void openVodDetail(vod);
                     }}
-                    className="group cursor-pointer overflow-hidden rounded-2xl border border-slate-800/80 bg-slate-900/60 transition hover:border-indigo-500/60 hover:-translate-y-0.5"
+                    className="perf-poster-card group cursor-pointer overflow-hidden rounded-2xl border border-slate-800/80 bg-slate-900/60 transition hover:border-indigo-500/60 hover:-translate-y-0.5"
                   >
                     <div className="relative aspect-[2/3] w-full overflow-hidden bg-slate-950">
                       {vod.poster ? (
@@ -217,6 +248,7 @@ export const VodPage: React.FC = () => {
                           src={vod.poster}
                           alt={vod.name}
                           loading="lazy"
+                          decoding="async"
                           className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
                         />
                       ) : (
@@ -225,7 +257,7 @@ export const VodPage: React.FC = () => {
                         </div>
                       )}
                       {vod.rating && (
-                        <span className="absolute left-2 top-2 rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] font-bold text-amber-400 backdrop-blur">
+                        <span className="absolute left-2 top-2 rounded-md bg-black/80 px-1.5 py-0.5 text-[10px] font-bold text-amber-400">
                           ★ {vod.rating}
                         </span>
                       )}
@@ -239,7 +271,7 @@ export const VodPage: React.FC = () => {
                           e.stopPropagation();
                           void toggleFavorite('vod', vod.id);
                         }}
-                        className={`absolute right-2 top-2 rounded-lg bg-black/60 p-1.5 backdrop-blur transition ${
+                        className={`absolute right-2 top-2 rounded-lg bg-black/75 p-1.5 transition ${
                           vod.isFavorite ? 'text-amber-400' : 'text-slate-300 hover:text-white'
                         }`}
                       >

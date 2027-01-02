@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useMemo } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   Clapperboard,
   Film,
@@ -35,18 +36,52 @@ export const HomePage: React.FC = () => {
     loadAiHighlights,
     clearAiHighlights,
     playAiRecommendation,
-  } = useAppStore();
-
-  const activeProfile = profiles.find((p) => p.id === activeProfileId);
-  const catchupChannels = channels.filter(
-    (c) => c.tvArchive || c.catchupDays > 0 || c.catchupType,
+  } = useAppStore(
+    useShallow((s) => ({
+      profiles: s.profiles,
+      activeProfileId: s.activeProfileId,
+      profileStats: s.profileStats,
+      channels: s.channels,
+      continueWatching: s.continueWatching,
+      playFromWatchProgress: s.playFromWatchProgress,
+      removeContinueWatching: s.removeContinueWatching,
+      playLiveChannel: s.playLiveChannel,
+      setActiveTab: s.setActiveTab,
+      setLiveOnlyCatchup: s.setLiveOnlyCatchup,
+      setSelectedLiveCategory: s.setSelectedLiveCategory,
+      setAiPaletteOpen: s.setAiPaletteOpen,
+      aiHighlights: s.aiHighlights,
+      loadingAiHighlights: s.loadingAiHighlights,
+      loadAiHighlights: s.loadAiHighlights,
+      clearAiHighlights: s.clearAiHighlights,
+      playAiRecommendation: s.playAiRecommendation,
+    })),
   );
-  const vodContinue = continueWatching.filter((w, index, list) => {
-    if (w.itemType !== 'vod' && w.itemType !== 'episode') return false;
-    const key = w.streamUrl || `${w.itemType}:${w.itemId}`;
-    return list.findIndex((item) => (item.streamUrl || `${item.itemType}:${item.itemId}`) === key) === index;
-  });
-  const recentChannels = continueWatching.filter((w) => w.itemType === 'live');
+
+  const activeProfile = useMemo(
+    () => profiles.find((p) => p.id === activeProfileId),
+    [profiles, activeProfileId],
+  );
+  const catchupChannels = useMemo(
+    () => channels.filter((c) => c.tvArchive || c.catchupDays > 0 || c.catchupType),
+    [channels],
+  );
+  const vodContinue = useMemo(() => {
+    const seen = new Set<string>();
+    const result = [];
+    for (const w of continueWatching) {
+      if (w.itemType !== 'vod' && w.itemType !== 'episode') continue;
+      const key = w.streamUrl || `${w.itemType}:${w.itemId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(w);
+    }
+    return result;
+  }, [continueWatching]);
+  const recentChannels = useMemo(
+    () => continueWatching.filter((w) => w.itemType === 'live'),
+    [continueWatching],
+  );
 
   if (!activeProfile) {
     return (

@@ -57,8 +57,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   aiBaseUrl: null,
 };
 
+const DEFAULT_ENGINE: 'libmpv' | 'hls-web' = isTauriRuntime() ? 'libmpv' : 'hls-web';
+
 const DEFAULT_PLAYER: PlayerSnapshot = {
-  engine: 'hls-web',
+  engine: DEFAULT_ENGINE,
   paused: false,
   buffering: false,
   timePos: 0,
@@ -70,7 +72,7 @@ const DEFAULT_PLAYER: PlayerSnapshot = {
   aspectRatio: 'auto',
   tracks: [],
   stats: {
-    engine: 'hls-web',
+    engine: DEFAULT_ENGINE,
     width: 0,
     height: 0,
     fps: 0,
@@ -244,6 +246,12 @@ interface AppStore {
 let progressTimer: ReturnType<typeof setInterval> | null = null;
 let engineUnsub: (() => void) | null = null;
 let volumeSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let liveSearchTimer: ReturnType<typeof setTimeout> | null = null;
+let vodSearchTimer: ReturnType<typeof setTimeout> | null = null;
+let seriesSearchTimer: ReturnType<typeof setTimeout> | null = null;
+let liveReqSeq = 0;
+let vodReqSeq = 0;
+let seriesReqSeq = 0;
 
 function minuteAlignedCatchup(protocol: string, startTs: number, offsetMinutes: number) {
   if (protocol !== 'xtream' && protocol !== 'xc') {
@@ -370,16 +378,25 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
 
     try {
-      const [settings, profiles] = await Promise.all([
+      const [settings, profiles, mpvFiles] = await Promise.all([
         api.getSettings().catch(() => DEFAULT_SETTINGS),
         api.listProfiles().catch(() => []),
+        api.checkLibmpvFiles().catch(() => null),
       ]);
+
+      const detectedEngine: 'libmpv' | 'hls-web' =
+        mpvFiles && !mpvFiles.libmpvFound ? 'hls-web' : 'libmpv';
 
       set({
         settings,
         profiles,
         player: {
           ...get().player,
+          engine: detectedEngine,
+          stats: {
+            ...get().player.stats,
+            engine: detectedEngine,
+          },
           volume: settings.volume,
           deinterlace: settings.deinterlace,
         },
@@ -580,6 +597,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       liveOnlyCatchup,
     } = get();
     if (!activeProfileId) return;
+    const seq = ++liveReqSeq;
     try {
       const channels = await api.listChannels({
         profileId: activeProfileId,
@@ -588,19 +606,29 @@ export const useAppStore = create<AppStore>((set, get) => ({
         onlyFavorites: liveOnlyFavorites,
         onlyCatchup: liveOnlyCatchup,
       });
-      set({ channels });
+      if (seq === liveReqSeq) {
+        set({ channels });
+      }
     } catch (err) {
       console.error(err);
     }
   },
 
   setSelectedLiveCategory: (catId) => {
+    if (liveSearchTimer) {
+      clearTimeout(liveSearchTimer);
+      liveSearchTimer = null;
+    }
     set({ selectedLiveCategory: catId });
     void get().loadLiveChannels();
   },
   setLiveSearch: (q) => {
     set({ liveSearch: q });
-    void get().loadLiveChannels();
+    if (liveSearchTimer) clearTimeout(liveSearchTimer);
+    liveSearchTimer = setTimeout(() => {
+      liveSearchTimer = null;
+      void get().loadLiveChannels();
+    }, 180);
   },
   setLiveOnlyFavorites: (v) => {
     set({ liveOnlyFavorites: v });
@@ -640,7 +668,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
       vodItems,
     } = get();
     if (!activeProfileId) return;
-    const pageSize = 240;
+    const seq = ++vodReqSeq;
+    const pageSize = 180;
     const offset = append ? vodItems.length : 0;
     try {
       const batch = await api.listVodItems({
@@ -652,22 +681,32 @@ export const useAppStore = create<AppStore>((set, get) => ({
         limit: pageSize,
         offset,
       });
-      set({
-        vodItems: append ? [...vodItems, ...batch] : batch,
-        vodHasMore: batch.length === pageSize,
-      });
+      if (seq === vodReqSeq) {
+        set({
+          vodItems: append ? [...get().vodItems, ...batch] : batch,
+          vodHasMore: batch.length === pageSize,
+        });
+      }
     } catch (err) {
       console.error(err);
     }
   },
 
   setSelectedVodCategory: (catId) => {
+    if (vodSearchTimer) {
+      clearTimeout(vodSearchTimer);
+      vodSearchTimer = null;
+    }
     set({ selectedVodCategory: catId });
     void get().loadVodItems(false);
   },
   setVodSearch: (q) => {
     set({ vodSearch: q });
-    void get().loadVodItems(false);
+    if (vodSearchTimer) clearTimeout(vodSearchTimer);
+    vodSearchTimer = setTimeout(() => {
+      vodSearchTimer = null;
+      void get().loadVodItems(false);
+    }, 200);
   },
   setVodOnlyFavorites: (v) => {
     set({ vodOnlyFavorites: v });
@@ -704,7 +743,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
       seriesItems,
     } = get();
     if (!activeProfileId) return;
-    const pageSize = 240;
+    const seq = ++seriesReqSeq;
+    const pageSize = 180;
     const offset = append ? seriesItems.length : 0;
     try {
       const batch = await api.listSeriesItems({
@@ -716,22 +756,32 @@ export const useAppStore = create<AppStore>((set, get) => ({
         limit: pageSize,
         offset,
       });
-      set({
-        seriesItems: append ? [...seriesItems, ...batch] : batch,
-        seriesHasMore: batch.length === pageSize,
-      });
+      if (seq === seriesReqSeq) {
+        set({
+          seriesItems: append ? [...get().seriesItems, ...batch] : batch,
+          seriesHasMore: batch.length === pageSize,
+        });
+      }
     } catch (err) {
       console.error(err);
     }
   },
 
   setSelectedSeriesCategory: (catId) => {
+    if (seriesSearchTimer) {
+      clearTimeout(seriesSearchTimer);
+      seriesSearchTimer = null;
+    }
     set({ selectedSeriesCategory: catId });
     void get().loadSeriesItems(false);
   },
   setSeriesSearch: (q) => {
     set({ seriesSearch: q });
-    void get().loadSeriesItems(false);
+    if (seriesSearchTimer) clearTimeout(seriesSearchTimer);
+    seriesSearchTimer = setTimeout(() => {
+      seriesSearchTimer = null;
+      void get().loadSeriesItems(false);
+    }, 200);
   },
   setSeriesOnlyFavorites: (v) => {
     set({ seriesOnlyFavorites: v });

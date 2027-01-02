@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   CalendarClock,
   Eye,
@@ -46,7 +47,36 @@ export const LiveTvPage: React.FC = () => {
     pinUnlocked,
     unlockParentalPin,
     isPlayerOpen,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      activeProfileId: s.activeProfileId,
+      liveCategories: s.liveCategories,
+      selectedLiveCategory: s.selectedLiveCategory,
+      setSelectedLiveCategory: s.setSelectedLiveCategory,
+      liveSearch: s.liveSearch,
+      setLiveSearch: s.setLiveSearch,
+      liveOnlyFavorites: s.liveOnlyFavorites,
+      setLiveOnlyFavorites: s.setLiveOnlyFavorites,
+      liveOnlyCatchup: s.liveOnlyCatchup,
+      setLiveOnlyCatchup: s.setLiveOnlyCatchup,
+      channels: s.channels,
+      selectedChannelForEpg: s.selectedChannelForEpg,
+      selectChannelForEpg: s.selectChannelForEpg,
+      channelEpg: s.channelEpg,
+      loadingEpg: s.loadingEpg,
+      playLiveChannel: s.playLiveChannel,
+      playCatchupProgram: s.playCatchupProgram,
+      toggleFavorite: s.toggleFavorite,
+      syncEpg: s.syncEpg,
+      syncingEpg: s.syncingEpg,
+      hiddenCategories: s.hiddenCategories,
+      toggleCategoryHidden: s.toggleCategoryHidden,
+      settings: s.settings,
+      pinUnlocked: s.pinUnlocked,
+      unlockParentalPin: s.unlockParentalPin,
+      isPlayerOpen: s.isPlayerOpen,
+    })),
+  );
   const windowHidden = useWindowHidden();
 
   const [selectedDay, setSelectedDay] = useState<string>('ALL');
@@ -292,7 +322,7 @@ export const LiveTvPage: React.FC = () => {
                     void selectChannelForEpg(ch, false);
                   }}
                   onDoubleClick={() => void playLiveChannel(ch)}
-                  className={`group flex cursor-pointer items-center gap-3 rounded-xl border p-2.5 transition ${
+                  className={`perf-list-row group flex cursor-pointer items-center gap-3 rounded-xl border p-2.5 transition ${
                     isSelected
                       ? 'border-sky-500/60 bg-sky-500/10'
                       : 'border-slate-800/70 bg-slate-900/50 hover:border-slate-700 hover:bg-slate-800/60'
@@ -308,6 +338,7 @@ export const LiveTvPage: React.FC = () => {
                         src={ch.logo}
                         alt={ch.name}
                         loading="lazy"
+                        decoding="async"
                         className="h-full w-full object-contain p-1"
                       />
                     ) : (

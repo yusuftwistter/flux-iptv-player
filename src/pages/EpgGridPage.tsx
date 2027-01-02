@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   CalendarClock,
   ChevronLeft,
@@ -26,7 +27,16 @@ export const EpgGridPage: React.FC = () => {
     playCatchupProgram,
     syncEpg,
     syncingEpg,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      activeProfileId: s.activeProfileId,
+      liveCategories: s.liveCategories,
+      playLiveChannel: s.playLiveChannel,
+      playCatchupProgram: s.playCatchupProgram,
+      syncEpg: s.syncEpg,
+      syncingEpg: s.syncingEpg,
+    })),
+  );
 
   const [selectedCat, setSelectedCat] = useState<string>('ALL');
   const [windowStart, setWindowStart] = useState<number>(() => {
@@ -64,6 +74,22 @@ export const EpgGridPage: React.FC = () => {
   useEffect(() => {
     void loadGrid();
   }, [activeProfileId, selectedCat, windowStart]);
+
+  const dedupedRows = useMemo(
+    () =>
+      rows.map(({ channel, programs }) => {
+        const seen = new Set<string>();
+        const unique = [];
+        for (const prog of programs) {
+          const key = `${prog.startTs}|${prog.endTs}|${prog.title}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          unique.push(prog);
+        }
+        return { channel, programs: unique };
+      }),
+    [rows],
+  );
 
   const hourMarks = useMemo(() => {
     return Array.from({ length: WINDOW_HOURS }, (_, idx) => windowStart + idx * 3600);
@@ -193,14 +219,14 @@ export const EpgGridPage: React.FC = () => {
                 />
               )}
 
-              {rows.map(({ channel, programs }) => {
+              {dedupedRows.map(({ channel, programs }) => {
                 const hasArchive = Boolean(
                   channel.tvArchive || channel.catchupDays > 0 || channel.catchupType,
                 );
                 return (
                   <div
                     key={channel.id}
-                    className="flex border-b border-slate-800/60 hover:bg-slate-900/40"
+                    className="perf-epg-row flex border-b border-slate-800/60 hover:bg-slate-900/40"
                   >
                     {/* Sticky Left Channel Header */}
                     <button
@@ -213,6 +239,7 @@ export const EpgGridPage: React.FC = () => {
                             src={channel.logo}
                             alt={channel.name}
                             loading="lazy"
+                            decoding="async"
                             className="h-full w-full object-contain p-1"
                           />
                         ) : (
@@ -255,16 +282,7 @@ export const EpgGridPage: React.FC = () => {
                           Program rehberi bilgisi yok
                         </div>
                       ) : (
-                        programs
-                          .filter((prog, index, list) => {
-                            const key = `${prog.startTs}|${prog.endTs}|${prog.title}`;
-                            return (
-                              list.findIndex(
-                                (item) => `${item.startTs}|${item.endTs}|${item.title}` === key,
-                              ) === index
-                            );
-                          })
-                          .map((prog) => {
+                        programs.map((prog) => {
                           const clampedStart = Math.max(prog.startTs, windowStart);
                           const clampedEnd = Math.min(prog.endTs, windowStart + WINDOW_SEC);
                           if (clampedEnd <= clampedStart) return null;

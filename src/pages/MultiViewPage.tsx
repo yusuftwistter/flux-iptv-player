@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import Hls from 'hls.js';
 import {
   Grid2x2,
@@ -190,7 +191,20 @@ export const MultiViewPage: React.FC = () => {
     setMultiViewSlot,
     setMultiViewAudioSlot,
     clearMultiViewSlots,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      activeProfileId: s.activeProfileId,
+      channels: s.channels,
+      playLiveChannel: s.playLiveChannel,
+      multiViewLayout: s.multiViewLayout,
+      multiViewSlots: s.multiViewSlots,
+      multiViewAudioSlot: s.multiViewAudioSlot,
+      setMultiViewLayout: s.setMultiViewLayout,
+      setMultiViewSlot: s.setMultiViewSlot,
+      setMultiViewAudioSlot: s.setMultiViewAudioSlot,
+      clearMultiViewSlots: s.clearMultiViewSlots,
+    })),
+  );
   const windowHidden = useWindowHidden();
 
   const [pickingSlot, setPickingSlot] = useState<number | null>(null);

@@ -99,9 +99,7 @@
 }
 
 [data-theme='aurora'] .app-sidebar {
-  background: linear-gradient(180deg, rgba(8, 12, 26, 0.88) 0%, rgba(7, 10, 21, 0.94) 100%);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  background: linear-gradient(180deg, rgba(8, 12, 26, 0.96) 0%, rgba(7, 10, 21, 0.99) 100%);
   border-color: rgba(99, 102, 241, 0.18);
 }
 
@@ -246,4 +244,20 @@ input[type='range'].dvr-slider.volume-slider::-webkit-slider-thumb {
 
 .loading-bar-indeterminate {
   animation: flux-load-slide 1.1s ease-in-out infinite;
+}
+
+/* Skip layout and paint for off-screen channel/poster/EPG rows on Linux WebKitGTK & Windows WebView2 */
+.perf-list-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 66px;
+}
+
+.perf-poster-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 290px;
+}
+
+.perf-epg-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
 }

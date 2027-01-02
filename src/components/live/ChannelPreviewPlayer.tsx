@@ -69,7 +69,7 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
   const volumeRef = useRef(volume);
   const mutedRef = useRef(muted);
   const lastAudibleVolumeRef = useRef(volume > 0 ? volume : 0.8);
-  const { systemMuted, noteLocalMuteChange } = useSystemAudioMute();
+  const { systemMuted, noteLocalMuteChange } = useSystemAudioMute(enabled && !suspended);
   const systemMuteBaselineRef = useRef<boolean | null>(null);
   volumeRef.current = volume;
   mutedRef.current = muted;
@@ -338,7 +338,7 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
       <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between bg-gradient-to-b from-black/80 via-black/35 to-transparent px-2.5 py-2">
         <div className="flex items-center gap-1.5">
           {enabled && !error && (
-            <span className="inline-flex items-center gap-1 rounded-md bg-rose-500/25 px-1.5 py-0.5 text-[10px] font-bold text-rose-300 ring-1 ring-rose-500/40 backdrop-blur">
+            <span className="inline-flex items-center gap-1 rounded-md bg-rose-950/85 px-1.5 py-0.5 text-[10px] font-bold text-rose-300 ring-1 ring-rose-500/40">
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-400" />
               ÖNİZLEME
             </span>
@@ -346,7 +346,7 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
         </div>
         <button
           onClick={toggleEnabled}
-          className="pointer-events-auto rounded-lg bg-black/60 p-1.5 text-slate-300 backdrop-blur transition hover:bg-black/90 hover:text-white"
+          className="pointer-events-auto rounded-lg bg-black/75 p-1.5 text-slate-300 transition hover:bg-black/95 hover:text-white"
           title={enabled ? 'Önizlemeyi Kapat' : 'Önizlemeyi Aç'}
         >
           <Power className={`h-3.5 w-3.5 ${enabled ? 'text-emerald-400' : 'text-slate-500'}`} />
@@ -359,7 +359,7 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
           <div className="flex items-center gap-1.5">
             <button
               onClick={togglePlayPause}
-              className="rounded-lg bg-white/10 p-1.5 text-white backdrop-blur transition hover:bg-sky-500 hover:text-slate-950"
+              className="rounded-lg bg-black/60 p-1.5 text-white transition hover:bg-sky-500 hover:text-slate-950"
               title={paused ? 'Oynat' : 'Duraklat'}
             >
               {paused ? (
@@ -375,7 +375,7 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
                 event.stopPropagation();
                 toggleMuted();
               }}
-              className="rounded-lg bg-white/10 p-1.5 text-white backdrop-blur transition hover:bg-white/20"
+              className="rounded-lg bg-black/60 p-1.5 text-white transition hover:bg-white/20"
               title={muted || volume === 0 ? 'Sesi Aç' : 'Sessize Al'}
             >
               {muted || volume === 0 ? (

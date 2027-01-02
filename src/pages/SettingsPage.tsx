@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   CheckCircle2,
   Cpu,
@@ -64,8 +65,18 @@ const PROVIDER_DEFAULT_MODEL: Record<AiProvider, string> = {
 };
 
 export const SettingsPage: React.FC = () => {
-  const { settings, saveSettings, player, showToast, bootstrap, pinUnlocked, lockParentalPin } =
-    useAppStore();
+  const { settings, saveSettings, playerEngineType, showToast, bootstrap, pinUnlocked, lockParentalPin } =
+    useAppStore(
+      useShallow((s) => ({
+        settings: s.settings,
+        saveSettings: s.saveSettings,
+        playerEngineType: s.player.engine,
+        showToast: s.showToast,
+        bootstrap: s.bootstrap,
+        pinUnlocked: s.pinUnlocked,
+        lockParentalPin: s.lockParentalPin,
+      })),
+    );
   const [form, setForm] = useState<AppSettings>(settings);
   const [showAiKey, setShowAiKey] = useState(false);
   const [testingAi, setTestingAi] = useState(false);
@@ -402,12 +413,12 @@ export const SettingsPage: React.FC = () => {
               <span className="text-slate-400">Aktif Oynatıcı Motoru</span>
               <span
                 className={`font-mono font-bold ${
-                  player.engine === 'libmpv' ? 'text-emerald-400' : 'text-amber-300'
+                  playerEngineType === 'libmpv' ? 'text-emerald-400' : 'text-amber-300'
                 }`}
               >
-                {player.engine === 'libmpv'
-                  ? 'libmpv Native GPU (Tam MPEG-TS / HEVC / Timeshift)'
-                  : 'Web HLS Fallback (libmpv DLL / .so bekleniyor)'}
+                {playerEngineType === 'libmpv'
+                  ? 'libmpv Native GPU (Varsayılan — MPEG-TS / HEVC / Timeshift)'
+                  : 'Web HLS Yedek (libmpv bulunamadı)'}
               </span>
             </div>
 
@@ -690,11 +701,12 @@ export const SettingsPage: React.FC = () => {
             Windows & Linux Gömülü `libmpv` Desteği
           </div>
           <p className="mt-1.5 leading-relaxed">
-            Windows sürümünde <code className="text-sky-300">libmpv-2.dll</code> doğrudan tek
-            parça <code className="text-sky-300">Flux IPTV Player.exe</code> içine gömülüdür ve ekstra
-            dosya gerektirmez. Linux sürümünde sistem <code className="text-sky-300">libmpv</code>{' '}
-            kütüphanesiyle donanım hızlandırmalı (VA-API / NVDEC) MPEG-TS, HEVC, AV1 ve AC3 oynatma
-            doğrudan desteklenir.
+            Windows sürümünde <code className="text-sky-300">libmpv-2.dll</code> doğrudan{' '}
+            <code className="text-sky-300">Flux IPTV Player.exe</code> içine, Linux AppImage
+            sürümünde ise <code className="text-sky-300">libmpv</code> ve kodekleri doğrudan paket
+            içine gömülüdür (`.deb` ve Arch paketlerinde sistem <code className="text-sky-300">libmpv</code>{' '}
+            bağımlılığı otomatik kurulur). Donanım hızlandırmalı (D3D11VA / VA-API / NVDEC) MPEG-TS,
+            HEVC, AV1 ve AC3 oynatma varsayılan olarak aktiftir.
           </p>
         </section>
       </div>

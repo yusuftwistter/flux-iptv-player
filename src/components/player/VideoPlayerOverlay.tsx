@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   Activity,
   ArrowLeft,
@@ -74,9 +75,40 @@ export const VideoPlayerOverlay: React.FC = () => {
     returnToLive,
     playEpisode,
     showToast,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      activeMedia: s.activeMedia,
+      channels: s.channels,
+      player: s.player,
+      isPlayerOpen: s.isPlayerOpen,
+      isFullscreen: s.isFullscreen,
+      setIsFullscreen: s.setIsFullscreen,
+      isMiniPlayer: s.isMiniPlayer,
+      setIsMiniPlayer: s.setIsMiniPlayer,
+      isRecording: s.isRecording,
+      recordingStartedAt: s.recordingStartedAt,
+      startRecording: s.startRecording,
+      stopRecording: s.stopRecording,
+      showEpgDrawerInPlayer: s.showEpgDrawerInPlayer,
+      setShowEpgDrawerInPlayer: s.setShowEpgDrawerInPlayer,
+      channelEpg: s.channelEpg,
+      closePlayer: s.closePlayer,
+      setPlayerVolume: s.setPlayerVolume,
+      setPlayerMuted: s.setPlayerMuted,
+      playLiveChannel: s.playLiveChannel,
+      playPreviousChannel: s.playPreviousChannel,
+      zapChannel: s.zapChannel,
+      retryActiveMedia: s.retryActiveMedia,
+      playCatchupProgram: s.playCatchupProgram,
+      playTimeshiftAtClock: s.playTimeshiftAtClock,
+      startOverCurrentProgram: s.startOverCurrentProgram,
+      returnToLive: s.returnToLive,
+      playEpisode: s.playEpisode,
+      showToast: s.showToast,
+    })),
+  );
 
-  const { systemMuted, noteLocalMuteChange } = useSystemAudioMute();
+  const { systemMuted, noteLocalMuteChange } = useSystemAudioMute(isPlayerOpen);
   const systemMuteBaselineRef = useRef<boolean | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);

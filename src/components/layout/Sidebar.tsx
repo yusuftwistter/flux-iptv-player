@@ -1,4 +1,5 @@
 import React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   CalendarClock,
   Clapperboard,
@@ -38,9 +39,22 @@ export const Sidebar: React.FC = () => {
     setActiveProfile,
     syncProfile,
     syncingProfileId,
-    player,
+    playerEngineType,
     setAiPaletteOpen,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      activeTab: s.activeTab,
+      setActiveTab: s.setActiveTab,
+      setLiveOnlyCatchup: s.setLiveOnlyCatchup,
+      profiles: s.profiles,
+      activeProfileId: s.activeProfileId,
+      setActiveProfile: s.setActiveProfile,
+      syncProfile: s.syncProfile,
+      syncingProfileId: s.syncingProfileId,
+      playerEngineType: s.player.engine,
+      setAiPaletteOpen: s.setAiPaletteOpen,
+    })),
+  );
 
   const activeProfile = profiles.find((p) => p.id === activeProfileId);
 
@@ -154,10 +168,10 @@ export const Sidebar: React.FC = () => {
           <span className="text-slate-400">Oynatıcı Motoru</span>
           <span
             className={`font-mono font-semibold ${
-              player.engine === 'libmpv' ? 'text-emerald-400' : 'text-sky-300'
+              playerEngineType === 'libmpv' ? 'text-emerald-400' : 'text-amber-300'
             }`}
           >
-            {player.engine === 'libmpv' ? 'libmpv GPU' : 'Hibrit Engine'}
+            {playerEngineType === 'libmpv' ? 'libmpv GPU' : 'Web Yedek'}
           </span>
         </div>
       </div>

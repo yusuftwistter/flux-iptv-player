@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { VideoPlayerOverlay } from '@/components/player/VideoPlayerOverlay';
 import { AiCommandPalette } from '@/components/ai/AiCommandPalette';
@@ -17,15 +18,27 @@ import { useAppStore } from '@/store/useAppStore';
 export const App: React.FC = () => {
   const {
     activeTab,
-    profiles,
+    profilesCount,
     isPlayerOpen,
-    settings,
+    theme,
     isAiPaletteOpen,
     setAiPaletteOpen,
     bootstrap,
     toast,
     clearToast,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      activeTab: s.activeTab,
+      profilesCount: s.profiles.length,
+      isPlayerOpen: s.isPlayerOpen,
+      theme: s.settings.theme,
+      isAiPaletteOpen: s.isAiPaletteOpen,
+      setAiPaletteOpen: s.setAiPaletteOpen,
+      bootstrap: s.bootstrap,
+      toast: s.toast,
+      clearToast: s.clearToast,
+    })),
+  );
   const windowHidden = useWindowHidden();
   const resumeAfterHideRef = useRef(false);
 
@@ -52,9 +65,8 @@ export const App: React.FC = () => {
 
   // Apply selected theme attribute to document root
   useEffect(() => {
-    const theme = settings.theme || 'aurora';
-    document.documentElement.setAttribute('data-theme', theme);
-  }, [settings.theme]);
+    document.documentElement.setAttribute('data-theme', theme || 'aurora');
+  }, [theme]);
 
   // Global Ctrl+K shortcut for AI Command & Discovery Palette
   useEffect(() => {
@@ -78,14 +90,14 @@ export const App: React.FC = () => {
           <Sidebar />
           <main className="app-main min-h-0 min-w-0 flex-1 overflow-hidden">
             {(activeTab === 'home' ||
-              (profiles.length === 0 &&
+              (profilesCount === 0 &&
                 activeTab !== 'profiles' &&
                 activeTab !== 'settings')) && <HomePage />}
-            {profiles.length > 0 && activeTab === 'live' && <LiveTvPage />}
-            {profiles.length > 0 && activeTab === 'epg' && <EpgGridPage />}
-            {profiles.length > 0 && activeTab === 'multiview' && <MultiViewPage />}
-            {profiles.length > 0 && activeTab === 'vod' && <VodPage />}
-            {profiles.length > 0 && activeTab === 'series' && <SeriesPage />}
+            {profilesCount > 0 && activeTab === 'live' && <LiveTvPage />}
+            {profilesCount > 0 && activeTab === 'epg' && <EpgGridPage />}
+            {profilesCount > 0 && activeTab === 'multiview' && <MultiViewPage />}
+            {profilesCount > 0 && activeTab === 'vod' && <VodPage />}
+            {profilesCount > 0 && activeTab === 'series' && <SeriesPage />}
             {activeTab === 'profiles' && <ProfilesPage />}
             {activeTab === 'settings' && <SettingsPage />}
           </main>
