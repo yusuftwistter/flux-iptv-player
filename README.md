@@ -4,7 +4,11 @@
   <p>
     <strong>Windows ve Linux için <code>libmpv</code> GPU motorlu, Timeshift/Catch-up, EPG, Çoklu Ekran, canlı önizleme ve yapay zeka destekli modern masaüstü IPTV oynatıcı.</strong>
   </p>
-
+<p>
+  <b>Beta Sürümü — Aktif Geliştirme Aşamasında</b><br>
+  <b>Flux IPTV Player</b> şu an beta aşamasındadır. Hata düzeltmeleri, performans iyileştirmeleri ve yeni özellikler nedeniyle kısa aralıklarla güncellemeler yayınlanabilir. Karşılaştığınız sorunları <b>Issues</b> sekmesinden bildirebilirsiniz.<br>
+  <i>(Note: Flux IPTV Player is currently in beta. Frequent updates may be released for bug fixes, improvements, and new features. Please report any issues via the Issues tab.)</i>
+</p>
   <p>
     <img src="https://img.shields.io/badge/Tauri-v2-24C8D8?style=flat-square&logo=tauri&logoColor=white" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/Rust-Backend-orange?style=flat-square&logo=rust&logoColor=white" alt="Rust" />
