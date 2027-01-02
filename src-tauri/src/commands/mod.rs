@@ -573,7 +573,7 @@ pub fn check_libmpv_files() -> LibmpvStatus {
 }
 
 #[tauri::command]
-pub fn mpv_init(
+pub async fn mpv_init(
     window: WebviewWindow,
     state: State<'_, AppState>,
     hwdec: String,
@@ -583,34 +583,40 @@ pub fn mpv_init(
     cache_mb: u32,
     disk_cache: bool,
 ) -> Result<(), String> {
+    let mpv = Arc::clone(&state.mpv);
+
     #[cfg(target_os = "linux")]
     {
-        if let Some(wid) = linux_embed_wid(&window) {
-            match state.mpv.init(
-                Some(wid),
+        return tokio::task::spawn_blocking(move || {
+            if let Some(wid) = crate::mpv::linux_gl::is_x11_wid(&window) {
+                match mpv.init(
+                    Some(wid),
+                    &hwdec,
+                    deinterlace,
+                    volume,
+                    auto_reconnect,
+                    cache_mb,
+                    disk_cache,
+                ) {
+                    Ok(()) => return Ok(()),
+                    Err(err) => eprintln!("[FluxIPTV] X11 libmpv başlatılamadı: {err}"),
+                }
+                crate::mpv::linux_gl::free_render_context();
+                mpv.shutdown();
+            }
+            crate::mpv::linux_gl::start(
+                &window,
+                &mpv,
                 &hwdec,
                 deinterlace,
                 volume,
                 auto_reconnect,
                 cache_mb,
                 disk_cache,
-            ) {
-                Ok(()) => return Ok(()),
-                Err(err) => eprintln!("[FluxIPTV] X11 libmpv başlatılamadı: {err}"),
-            }
-            crate::mpv::linux_gl::free_render_context();
-            state.mpv.shutdown();
-        }
-        return crate::mpv::linux_gl::start(
-            &window,
-            &state.mpv,
-            &hwdec,
-            deinterlace,
-            volume,
-            auto_reconnect,
-            cache_mb,
-            disk_cache,
-        );
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?;
     }
 
     #[cfg(target_os = "windows")]
@@ -623,48 +629,64 @@ pub fn mpv_init(
 
     #[cfg(not(target_os = "linux"))]
     {
-        state.mpv.init(
-            wid,
-            &hwdec,
-            deinterlace,
-            volume,
-            auto_reconnect,
-            cache_mb,
-            disk_cache,
-        )
+        tokio::task::spawn_blocking(move || {
+            mpv.init(
+                wid,
+                &hwdec,
+                deinterlace,
+                volume,
+                auto_reconnect,
+                cache_mb,
+                disk_cache,
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 }
 
 #[tauri::command]
-pub fn mpv_load(
+pub async fn mpv_load(
     state: State<'_, AppState>,
     url: String,
     user_agent: Option<String>,
     start_sec: Option<f64>,
     deinterlace: bool,
 ) -> Result<(), String> {
-    state
-        .mpv
-        .load(&url, user_agent.as_deref(), start_sec, deinterlace)
+    let mpv = Arc::clone(&state.mpv);
+    tokio::task::spawn_blocking(move || {
+        mpv.load(&url, user_agent.as_deref(), start_sec, deinterlace)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn mpv_command(state: State<'_, AppState>, args: Vec<String>) -> Result<(), String> {
-    state.mpv.command(&args)
+pub async fn mpv_command(state: State<'_, AppState>, args: Vec<String>) -> Result<(), String> {
+    let mpv = Arc::clone(&state.mpv);
+    tokio::task::spawn_blocking(move || mpv.command(&args))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn mpv_set_property(
+pub async fn mpv_set_property(
     state: State<'_, AppState>,
     name: String,
     value: String,
 ) -> Result<(), String> {
-    state.mpv.set_property(&name, &value)
+    let mpv = Arc::clone(&state.mpv);
+    tokio::task::spawn_blocking(move || mpv.set_property(&name, &value))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn mpv_stop(state: State<'_, AppState>) -> Result<(), String> {
-    state.mpv.stop()
+pub async fn mpv_stop(state: State<'_, AppState>) -> Result<(), String> {
+    let mpv = Arc::clone(&state.mpv);
+    tokio::task::spawn_blocking(move || mpv.stop())
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1108,29 +1130,4 @@ pub async fn ai_daily_highlights(
 #[tauri::command]
 pub fn ai_clear_cache(state: State<'_, AppState>) -> Result<(), String> {
     state.db.clear_ai_cache()
-}
-
-#[cfg(target_os = "linux")]
-fn linux_embed_wid(window: &WebviewWindow) -> Option<i64> {
-    use gtk::prelude::*;
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-    if let Ok(handle) = window.window_handle() {
-        match handle.as_raw() {
-            RawWindowHandle::Xlib(h) if h.window != 0 => return Some(h.window as i64),
-            RawWindowHandle::Xcb(h) if h.window.get() != 0 => return Some(h.window.get() as i64),
-            _ => {}
-        }
-    }
-
-    // XWayland windows are X11 windows even when the raw handle is reported as Wayland.
-    let gtk_window = window.gtk_window().ok()?;
-    let gdk_window = gtk_window.window()?;
-    let x11_window = gdk_window.downcast::<gdkx11::X11Window>().ok()?;
-    let xid = x11_window.xid();
-    if xid == 0 {
-        None
-    } else {
-        Some(xid as i64)
-    }
 }

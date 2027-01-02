@@ -146,11 +146,19 @@ export const VideoPlayerOverlay: React.FC = () => {
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   });
 
+  const needsLiveClock =
+    isPlayerOpen &&
+    (activeMedia?.mode === 'live' ||
+      activeMedia?.mode === 'catchup' ||
+      isRecording ||
+      (player.buffering && !player.error));
+
   useEffect(() => {
-    if (!isPlayerOpen) return;
+    if (!needsLiveClock) return;
+    setNowTs(Math.floor(Date.now() / 1000));
     const t = setInterval(() => setNowTs(Math.floor(Date.now() / 1000)), 1000);
     return () => clearInterval(t);
-  }, [isPlayerOpen]);
+  }, [needsLiveClock]);
 
   useEffect(() => {
     if (isPlayerOpen && player.buffering && !player.error) {
@@ -781,7 +789,7 @@ export const VideoPlayerOverlay: React.FC = () => {
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           {player.error ? (
             <div
-              className="pointer-events-auto max-w-lg rounded-2xl border border-rose-500/40 bg-slate-950/90 p-6 text-center shadow-2xl backdrop-blur-xl"
+              className="pointer-events-auto max-w-lg rounded-2xl border border-rose-500/40 bg-slate-950/95 p-6 text-center shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >
               <p className="text-sm font-semibold text-rose-400">Oynatma Hatası</p>
@@ -812,7 +820,7 @@ export const VideoPlayerOverlay: React.FC = () => {
             </div>
           ) : (
             <div
-              className={`flex flex-col gap-3 rounded-2xl bg-slate-950/90 text-left shadow-2xl ring-1 ring-sky-400/30 backdrop-blur-md ${
+              className={`flex flex-col gap-3 rounded-2xl bg-slate-950/95 text-left shadow-2xl ring-1 ring-sky-400/30 ${
                 isMiniPlayer ? 'w-56 px-3 py-3' : 'w-72 px-4 py-4'
               }`}
             >
@@ -971,8 +979,8 @@ export const VideoPlayerOverlay: React.FC = () => {
 
       {/* Top HUD Bar */}
       <div
-        className={`glass-hud-top relative z-20 flex items-center justify-between px-6 py-4 transition-opacity duration-300 ${
-          hudVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        className={`glass-hud-top relative z-20 flex items-center justify-between px-6 py-4 transition-opacity duration-200 ${
+          hudVisible ? 'opacity-100' : 'invisible opacity-0 pointer-events-none'
         }`}
       >
         <div className="flex items-center gap-3">
@@ -1329,8 +1337,8 @@ export const VideoPlayerOverlay: React.FC = () => {
 
       {/* Bottom Controls & Timeline HUD */}
       <div
-        className={`glass-hud relative z-20 px-6 pb-5 pt-10 transition-opacity duration-300 ${
-          hudVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        className={`glass-hud relative z-20 px-6 pb-5 pt-10 transition-opacity duration-200 ${
+          hudVisible ? 'opacity-100' : 'invisible opacity-0 pointer-events-none'
         }`}
         onClick={(e) => e.stopPropagation()}
       >

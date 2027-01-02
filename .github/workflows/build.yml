@@ -82,23 +82,25 @@ jobs:
           prerelease: false
           args: ${{ matrix.args }}
 
-      - name: Build Linux AppImage with Bundled libmpv
+      - name: Build Linux AppImage with Bundled libmpv & Host VA-API
         if: matrix.platform == 'ubuntu-22.04'
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npx tauri build --bundles appimage --features bundle-libmpv
+          chmod +x scripts/strip-appimage-gpu-libs.sh
+          bash scripts/strip-appimage-gpu-libs.sh
+
+      - name: Resolve release tag
+        if: matrix.platform == 'ubuntu-22.04'
+        id: tag
+        run: echo "name=v$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Linux AppImage to GitHub Release
+        if: matrix.platform == 'ubuntu-22.04'
+        uses: softprops/action-gh-release@v2
         with:
-          tagName: v__VERSION__
-          releaseName: 'Flux IPTV Player v__VERSION__'
-          releaseBody: |
-            Windows: NSIS `.exe` ve `.msi`
-            Ubuntu / Debian: `.deb`
-            Fedora / RPM: `.rpm`
-            Arch Linux: `.pkg.tar.zst`
-            Diğer Linux dağıtımları: `.AppImage`
-          releaseDraft: false
-          prerelease: false
-          args: '--bundles appimage --features bundle-libmpv'
+          tag_name: ${{ steps.tag.outputs.name }}
+          files: src-tauri/target/release/bundle/appimage/*.AppImage
+          fail_on_unmatched_files: true
 
   build-arch:
     needs: build-tauri

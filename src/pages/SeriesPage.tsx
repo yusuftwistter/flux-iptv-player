@@ -127,7 +127,7 @@ export const SeriesPage: React.FC = () => {
             <div className="relative mb-6 flex flex-col gap-6 overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/60 p-5 md:flex-row">
               {settings.ambientGlow !== false && (detail.backdrop || detail.series.poster) && (
                 <div
-                  className="pointer-events-none absolute inset-0 opacity-20 blur-3xl saturate-150"
+                  className="pointer-events-none absolute inset-0 opacity-15 blur-xl"
                   style={{
                     backgroundImage: `url(${detail.backdrop || detail.series.poster})`,
                     backgroundSize: 'cover',

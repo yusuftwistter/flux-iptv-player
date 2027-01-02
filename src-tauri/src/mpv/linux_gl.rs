@@ -18,6 +18,7 @@ const MPV_RENDER_PARAM_API_TYPE: c_int = 1;
 const MPV_RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
 const MPV_RENDER_PARAM_OPENGL_FBO: c_int = 3;
 const MPV_RENDER_PARAM_FLIP_Y: c_int = 4;
+const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 6;
 const MPV_RENDER_PARAM_WL_DISPLAY: c_int = 9;
 const GL_DRAW_FRAMEBUFFER_BINDING: u32 = 0x8CA6;
 
@@ -344,6 +345,8 @@ fn draw_frame(area: &gtk::GLArea) {
         internal_format: 0,
     };
     let mut flip_y: c_int = 1;
+    // CRITICAL: Never sleep/block GTK's main UI thread waiting for frame vsync (causes 24fps UI lag).
+    let mut block_for_target_time: c_int = 0;
     let mut params = [
         MpvRenderParam {
             type_: MPV_RENDER_PARAM_OPENGL_FBO,
@@ -352,6 +355,10 @@ fn draw_frame(area: &gtk::GLArea) {
         MpvRenderParam {
             type_: MPV_RENDER_PARAM_FLIP_Y,
             data: &mut flip_y as *mut _ as *mut c_void,
+        },
+        MpvRenderParam {
+            type_: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+            data: &mut block_for_target_time as *mut _ as *mut c_void,
         },
         MpvRenderParam {
             type_: 0,
@@ -556,6 +563,33 @@ fn wayland_display_ptr() -> Option<*mut c_void> {
 fn gdk_is_wayland(display: &gtk::gdk::Display) -> bool {
     use gtk::gdk::prelude::DisplayExtManual;
     display.backend().is_wayland()
+}
+
+pub fn is_x11_wid(window: &WebviewWindow) -> Option<i64> {
+    let win = window.clone();
+    run_on_main(window, move || {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = win.window_handle() {
+            match handle.as_raw() {
+                RawWindowHandle::Xlib(h) if h.window != 0 => return Some(h.window as i64),
+                RawWindowHandle::Xcb(h) if h.window.get() != 0 => {
+                    return Some(h.window.get() as i64)
+                }
+                _ => {}
+            }
+        }
+        let gtk_window = win.gtk_window().ok()?;
+        let gdk_window = gtk_window.window()?;
+        let x11_window = gdk_window.downcast::<gdkx11::X11Window>().ok()?;
+        let xid = x11_window.xid();
+        if xid == 0 {
+            None
+        } else {
+            Some(xid as i64)
+        }
+    })
+    .ok()
+    .flatten()
 }
 
 pub fn free_render_context() {

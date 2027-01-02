@@ -497,13 +497,24 @@ impl MpvController {
             if let Some(w) = wid {
                 handle.set_option("wid", &w.to_string());
             }
-            // Performance-first video pipeline (fast scaling, zero desktop bleed)
+            // Performance-first video pipeline (works on both mpv 0.34 AppImage and mpv 0.38+ native)
             handle.set_option("profile", "fast");
+            handle.set_option("scale", "bilinear");
+            handle.set_option("cscale", "bilinear");
+            handle.set_option("dscale", "bilinear");
+            handle.set_option("dither-depth", "no");
+            handle.set_option("correct-downscaling", "no");
+            handle.set_option("linear-downscaling", "no");
+            handle.set_option("sigmoid-upscaling", "no");
+            handle.set_option("hdr-compute-peak", "no");
             handle.set_option("vo", vo);
             if let Some(ga) = gpu_api {
                 handle.set_option("gpu-api", ga);
             }
             handle.set_option("hwdec", dec);
+            handle.set_option("hwdec-codecs", "all");
+            handle.set_option("vd-lavc-threads", "0");
+            handle.set_option("framedrop", "vo");
             handle.set_option(
                 "force-window",
                 if render_api { "no" } else { "immediate" },

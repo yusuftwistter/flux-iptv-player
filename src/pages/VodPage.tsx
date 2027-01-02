@@ -316,7 +316,7 @@ export const VodPage: React.FC = () => {
       {/* Movie Detail Modal */}
       {selectedVod && (
         <div
-          className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-6 backdrop-blur-md"
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 p-6"
           onClick={() => {
             setTrailerOpen(false);
             closeVodDetail();
@@ -330,7 +330,7 @@ export const VodPage: React.FC = () => {
             {settings.ambientGlow !== false &&
               (selectedVodDetail?.backdrop || selectedVod.poster) && (
                 <div
-                  className="pointer-events-none absolute inset-0 opacity-25 blur-3xl saturate-150"
+                  className="pointer-events-none absolute inset-0 opacity-15 blur-xl"
                   style={{
                     backgroundImage: `url(${selectedVodDetail?.backdrop || selectedVod.poster})`,
                     backgroundSize: 'cover',
