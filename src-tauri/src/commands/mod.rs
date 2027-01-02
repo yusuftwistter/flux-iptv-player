@@ -1113,7 +1113,7 @@ pub async fn ai_enrich_media(
     duration: Option<String>,
 ) -> Result<AiMediaInsight, String> {
     ai::enrich_media_insight(
-        &state.db,
+        Arc::clone(&state.db),
         profile_id.as_deref(),
         &title,
         &kind,

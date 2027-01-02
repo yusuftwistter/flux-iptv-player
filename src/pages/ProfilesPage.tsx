@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   CalendarClock,
   CheckCircle2,
@@ -52,7 +53,23 @@ export const ProfilesPage: React.FC = () => {
     syncingProfileId,
     syncingEpg,
     showToast,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      profiles: s.profiles,
+      activeProfileId: s.activeProfileId,
+      setActiveProfile: s.setActiveProfile,
+      createProfile: s.createProfile,
+      updateProfile: s.updateProfile,
+      createDemoProfile: s.createDemoProfile,
+      deleteProfile: s.deleteProfile,
+      syncProfile: s.syncProfile,
+      syncEpg: s.syncEpg,
+      updateProfileOffset: s.updateProfileOffset,
+      syncingProfileId: s.syncingProfileId,
+      syncingEpg: s.syncingEpg,
+      showToast: s.showToast,
+    })),
+  );
 
   const formRef = useRef<HTMLDivElement | null>(null);
 

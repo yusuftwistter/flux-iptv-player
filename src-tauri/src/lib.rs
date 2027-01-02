@@ -5,6 +5,7 @@ pub mod db;
 pub mod models;
 pub mod mpv;
 pub mod parsers;
+pub mod single_instance;
 pub mod stream_bridge;
 pub mod system_audio;
 pub mod updater;
@@ -181,6 +182,12 @@ fn configure_linux_app_id() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let Some(instance_guard) = single_instance::acquire() else {
+        return;
+    };
+    let instance_slot = Arc::new(std::sync::Mutex::new(Some(instance_guard)));
+    let setup_instance_slot = Arc::clone(&instance_slot);
+
     #[cfg(target_os = "windows")]
     setup_windows_libmpv();
     #[cfg(target_os = "linux")]
@@ -189,11 +196,16 @@ pub fn run() {
         configure_linux_app_id();
     }
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
+        .setup(move |app| {
+            if let Ok(mut guard) = setup_instance_slot.lock() {
+                if let Some(inst) = guard.as_mut() {
+                    inst.attach_focus_listener(app.handle().clone());
+                }
+            }
             let data_dir = app
                 .path()
                 .app_data_dir()
@@ -305,6 +317,15 @@ pub fn run() {
             system_audio::set_app_audio_muted,
             youtube_embed::trailer_embed_src,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("FluxIPTV başlatılamadı");
+
+    app.run(move |_app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            ai::local_llm::shutdown();
+            if let Ok(mut guard) = instance_slot.lock() {
+                *guard = None;
+            }
+        }
+    });
 }

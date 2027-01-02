@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   ArrowRight,
   Clapperboard,
@@ -32,7 +33,17 @@ export const AiCommandPalette: React.FC = () => {
     setActiveTab,
     playAiRecommendation,
     executeAiAction,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      isAiPaletteOpen: s.isAiPaletteOpen,
+      setAiPaletteOpen: s.setAiPaletteOpen,
+      activeProfileId: s.activeProfileId,
+      settings: s.settings,
+      setActiveTab: s.setActiveTab,
+      playAiRecommendation: s.playAiRecommendation,
+      executeAiAction: s.executeAiAction,
+    })),
+  );
 
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);

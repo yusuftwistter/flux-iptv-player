@@ -245,15 +245,23 @@ input[type='range'].dvr-slider.volume-slider::-webkit-slider-thumb {
   animation: flux-load-slide 1.1s ease-in-out infinite;
 }
 
-/* Skip layout and paint for off-screen channel/poster/EPG rows on Linux WebKitGTK & Windows WebView2 */
+.poster-skeleton {
+  background: linear-gradient(
+    180deg,
+    rgba(22, 31, 50, 0.92) 0%,
+    rgba(12, 18, 32, 0.96) 100%
+  );
+}
+
+/* Skip layout and paint for off-screen channel/EPG rows on Linux WebKitGTK & Windows WebView2 */
 .perf-list-row {
   content-visibility: auto;
   contain-intrinsic-size: auto 66px;
 }
 
+/* Avoid content-visibility:auto on poster cards so off-screen posters pre-decode smoothly without black flashes */
 .perf-poster-card {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 290px;
+  contain: layout paint style;
 }
 
 .perf-epg-row {

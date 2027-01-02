@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 // Minimal official libmpv C API (`mpv/client.h`)
@@ -51,10 +52,19 @@ struct MpvEventPropertyRaw {
     data: *mut c_void,
 }
 
+#[repr(C)]
+struct MpvEventEndFileRaw {
+    reason: c_int,
+    error: c_int,
+}
+
 const MPV_EVENT_NONE: c_int = 0;
 const MPV_EVENT_SHUTDOWN: c_int = 1;
 const MPV_EVENT_END_FILE: c_int = 7;
+const MPV_EVENT_FILE_LOADED: c_int = 8;
+const MPV_EVENT_PLAYBACK_RESTART: c_int = 21;
 const MPV_EVENT_PROPERTY_CHANGE: c_int = 22;
+const MPV_END_FILE_REASON_ERROR: c_int = 4;
 
 const PROP_PAUSE: u64 = 1;
 const PROP_PAUSED_FOR_CACHE: u64 = 2;
@@ -223,6 +233,7 @@ struct MpvHandle {
     ctx: *mut c_void,
     last_error: Arc<Mutex<Option<String>>>,
     cached_state: Arc<RwLock<MpvStateSnapshot>>,
+    awaiting_restart: Arc<AtomicBool>,
     observed: bool,
 }
 
@@ -590,6 +601,7 @@ impl MpvController {
                 continue;
             }
             let last_error = Arc::new(Mutex::new(None));
+            let awaiting_restart = Arc::new(AtomicBool::new(false));
             let cached_state = Arc::new(RwLock::new(MpvStateSnapshot {
                 initialized: true,
                 volume: volume.clamp(0.0, 130.0),
@@ -602,6 +614,7 @@ impl MpvController {
                 ctx,
                 last_error: Arc::clone(&last_error),
                 cached_state: Arc::clone(&cached_state),
+                awaiting_restart: Arc::clone(&awaiting_restart),
                 observed: api.observe_property.is_some(),
             };
 
@@ -636,6 +649,8 @@ impl MpvController {
             handle.set_option("idle", "yes");
             handle.set_option("osc", "no");
             handle.set_option("osd-level", "0");
+            handle.set_option("ytdl", "no");
+            handle.set_option("load-scripts", "no");
             handle.set_option("input-default-bindings", "no");
             handle.set_option("input-vo-keyboard", "no");
             handle.set_option("video-sync", "audio");
@@ -649,16 +664,22 @@ impl MpvController {
             handle.set_option("audio-channels", "stereo");
             handle.set_option("ad-lavc-downmix", "yes");
             handle.set_option("audio-normalize-downmix", "yes");
+            #[cfg(target_os = "windows")]
             handle.set_option("audio-stream-silence", "yes");
             handle.set_option("audio-fallback-to-null", "no");
-            // Low audio buffer (50ms) gives crisp, instantaneous volume & seek response.
-            handle.set_option("audio-buffer", "0.05");
+            // 150ms audio buffer prevents PipeWire/WASAPI underrun crackling while keeping volume/seek crisp.
+            handle.set_option("audio-buffer", "0.15");
             handle.set_option("hr-seek", "no");
             handle.set_option("hr-seek-framedrop", "yes");
-            // Keep subtitle rendering on GPU and avoid filesystem probing or HTTP re-seeks on track switch.
+            // Keep subtitle rendering on GPU, lifted above the bottom HUD bar when visible,
+            // and avoid filesystem probing or HTTP re-seeks on track switch.
             handle.set_option("sub-auto", "no");
             handle.set_option("blend-subtitles", "no");
             handle.set_option("sub-fix-timing", "no");
+            handle.set_option("sub-use-margins", "yes");
+            handle.set_option("sub-ass-force-margins", "yes");
+            handle.set_option("sub-margin-y", "36");
+            handle.set_option("sub-pos", "80");
             handle.set_option("demuxer-donate-buffer", "yes");
             handle.set_option("demuxer-seekable-cache", "yes");
             handle.set_option("demuxer-cache-unlink-files", "immediate");
@@ -666,7 +687,7 @@ impl MpvController {
 
             // Fast MPEG-TS audio/video stream probing (quick first-frame without losing RAW audio PIDs)
             handle.set_option("demuxer-lavf-analyzeduration", "1.2");
-            handle.set_option("demuxer-lavf-probesize", "1500000");
+            handle.set_option("demuxer-lavf-probesize", "2500000");
             handle.set_option("cache", "yes");
             handle.set_option("cache-secs", "12");
             handle.set_option("cache-on-disk", if disk_cache { "yes" } else { "no" });
@@ -674,7 +695,14 @@ impl MpvController {
             let back_bytes = format!("{}MiB", (cache_mb / 2).clamp(32, 256));
             handle.set_option("demuxer-max-bytes", &fwd_bytes);
             handle.set_option("demuxer-max-back-bytes", &back_bytes);
-            handle.set_option("network-timeout", "20");
+            // Default to continuous unbroken streaming (max-request-size=0) for live/timeshift streams;
+            // `load()` enables 2MiB bounded HTTP/1.1 Keep-Alive ranges strictly for seekable VOD files.
+            handle.set_option("curl-connect-timeout", "3");
+            handle.set_option("curl-max-retries", "8");
+            handle.set_option("curl-http-version", "1.1");
+            handle.set_option("curl-buffer-size", "2MiB");
+            handle.set_option("curl-max-request-size", "0");
+            handle.set_option("network-timeout", "8");
             handle.set_option("tls-verify", "no");
             if auto_reconnect {
                 handle.set_option(
@@ -733,6 +761,7 @@ impl MpvController {
                 let ev_ctx = handle.ctx as usize;
                 let ev_err = Arc::clone(&last_error);
                 let ev_state = Arc::clone(&cached_state);
+                let ev_awaiting = Arc::clone(&awaiting_restart);
                 std::thread::spawn(move || loop {
                     let ev_ptr = unsafe { (ev_api.wait_event)(ev_ctx as *mut c_void, 0.5) };
                     if ev_ptr.is_null() {
@@ -744,18 +773,57 @@ impl MpvController {
                     }
                     if ev.event_id == MPV_EVENT_PROPERTY_CHANGE && !ev.data.is_null() {
                         let prop = unsafe { &*(ev.data as *const MpvEventPropertyRaw) };
-                        apply_observed_property(&ev_state, ev.reply_userdata, prop);
+                        apply_observed_property(&ev_state, ev.reply_userdata, prop, &ev_awaiting);
                         continue;
                     }
-                    if ev.event_id == MPV_EVENT_END_FILE && ev.error < 0 {
-                        let msg =
-                            "Yayın açılamadı veya sunucu bağlantısı kesildi. Kanal çevrimdışı olabilir."
-                                .to_string();
-                        if let Ok(mut err_lock) = ev_err.lock() {
-                            *err_lock = Some(msg.clone());
+                    if ev.event_id == MPV_EVENT_FILE_LOADED {
+                        if let Some(set_async) = ev_api.set_property_async {
+                            let c_pause = CString::new("pause").unwrap();
+                            let c_no = CString::new("no").unwrap();
+                            let mut val_ptr = c_no.as_ptr();
+                            unsafe {
+                                set_async(
+                                    ev_ctx as *mut c_void,
+                                    0,
+                                    c_pause.as_ptr(),
+                                    MPV_FORMAT_STRING,
+                                    &mut val_ptr as *mut *const c_char as *mut c_void,
+                                );
+                            }
                         }
                         if let Ok(mut st) = ev_state.write() {
-                            st.last_error = Some(msg);
+                            st.paused = false;
+                            st.idle_active = false;
+                        }
+                        continue;
+                    }
+                    if ev.event_id == MPV_EVENT_PLAYBACK_RESTART {
+                        ev_awaiting.store(false, Ordering::SeqCst);
+                        if let Ok(mut st) = ev_state.write() {
+                            st.buffering = false;
+                            st.idle_active = false;
+                        }
+                        continue;
+                    }
+                    if ev.event_id == MPV_EVENT_END_FILE {
+                        let is_err = if !ev.data.is_null() {
+                            let ef = unsafe { &*(ev.data as *const MpvEventEndFileRaw) };
+                            ef.reason == MPV_END_FILE_REASON_ERROR && ef.error < 0
+                        } else {
+                            ev.error < 0
+                        };
+                        if is_err {
+                            ev_awaiting.store(false, Ordering::SeqCst);
+                            let msg =
+                                "Yayın açılamadı veya sunucu bağlantısı kesildi. Kanal çevrimdışı olabilir."
+                                    .to_string();
+                            if let Ok(mut err_lock) = ev_err.lock() {
+                                *err_lock = Some(msg.clone());
+                            }
+                            if let Ok(mut st) = ev_state.write() {
+                                st.last_error = Some(msg);
+                                st.buffering = false;
+                            }
                         }
                     }
                     if ev.event_id == MPV_EVENT_NONE {
@@ -792,16 +860,19 @@ impl MpvController {
             .as_ref()
             .ok_or_else(|| "Oynatıcı henüz başlatılmadı.".to_string())?;
 
+        handle.awaiting_restart.store(true, Ordering::SeqCst);
         if let Ok(mut e) = handle.last_error.lock() {
             *e = None;
         }
         if let Ok(mut st) = handle.cached_state.write() {
             st.last_error = None;
             st.idle_active = false;
+            st.paused = false;
+            st.buffering = true;
             st.width = 0;
             st.height = 0;
             st.fps = 0.0;
-            st.time_pos = start_sec.unwrap_or(0.0).max(0.0);
+            st.time_pos = 0.0;
             st.duration = 0.0;
             st.video_codec.clear();
             st.audio_codec.clear();
@@ -814,18 +885,26 @@ impl MpvController {
                 let _ = handle.set_property("user-agent", ua.trim());
             }
         }
+        if is_seekable_vod_url(url) {
+            // Bounded 2MiB HTTP/1.1 ranges reuse the Keep-Alive socket across MKV Cues & resume seeks,
+            // avoiding CDN firewall rate-limits on rapid TCP reconnects.
+            let _ = handle.set_property("curl-max-request-size", "2MiB");
+            let _ = handle.set_property("curl-buffer-size", "512KiB");
+            let _ = handle.set_property("curl-connect-timeout", "1.5");
+        } else {
+            // Continuous unbroken pipe for Live TV, Timeshift, HLS, and local stream bridge
+            // (chunked ranges must never be used on live streams or they re-fetch from buffer start!).
+            let _ = handle.set_property("curl-max-request-size", "0");
+            let _ = handle.set_property("curl-buffer-size", "2MiB");
+            let _ = handle.set_property("curl-connect-timeout", "4");
+        }
         let _ = handle.set_property("deinterlace", if deinterlace { "yes" } else { "no" });
         let _ = handle.set_property("aid", "auto");
         let _ = handle.set_property("pause", "no");
-
-        // Set resume start position via property (compatible with all libmpv versions including 0.38+
-        // where loadfile's 4th positional argument became `index` instead of `options`).
-        if let Some(sec) = start_sec {
-            if sec > 0.5 {
-                let _ = handle.set_property("start", &format!("+{}", sec));
-            } else {
-                let _ = handle.set_property("start", "0");
-            }
+        if let Some(sec) = start_sec.filter(|&s| s.is_finite() && s > 0.5) {
+            // Native 1-shot mpv start seeks directly via container Cues without opening
+            // an extra HTTP range connection after playback starts.
+            let _ = handle.set_property("start", &format!("+{:.1}", sec));
         } else {
             let _ = handle.set_property("start", "none");
         }
@@ -901,6 +980,7 @@ impl MpvController {
             .read()
             .map_err(|_| "Oynatıcı kilidi alınamadı.".to_string())?;
         if let Some(handle) = guard.as_ref() {
+            handle.awaiting_restart.store(false, Ordering::SeqCst);
             let _ = handle.set_property("stream-record", "");
         }
         let saved = self.recording_path.lock().ok().and_then(|mut rp| rp.take());
@@ -913,7 +993,9 @@ impl MpvController {
             .read()
             .map_err(|_| "Oynatıcı kilidi alınamadı.".to_string())?;
         if let Some(handle) = guard.as_ref() {
+            handle.awaiting_restart.store(false, Ordering::SeqCst);
             let _ = handle.set_property("stream-record", "");
+            let _ = handle.set_property("start", "none");
             let _ = handle.command(&["stop"]);
             if let Ok(mut e) = handle.last_error.lock() {
                 *e = None;
@@ -921,7 +1003,7 @@ impl MpvController {
             if let Ok(mut st) = handle.cached_state.write() {
                 st.last_error = None;
                 st.idle_active = true;
-                st.paused = true;
+                st.paused = false;
                 st.buffering = false;
                 st.width = 0;
                 st.height = 0;
@@ -1037,6 +1119,20 @@ impl MpvController {
     }
 }
 
+fn is_seekable_vod_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    if lower.starts_with("http://127.0.0.1:") || lower.starts_with("http://localhost:") {
+        return false;
+    }
+    if lower.contains("/live/") || lower.contains("/timeshift/") {
+        return false;
+    }
+    let path = lower.split('?').next().unwrap_or(&lower);
+    [".mkv", ".mp4", ".m4v", ".mov", ".avi", ".webm"]
+        .iter()
+        .any(|ext| path.ends_with(ext))
+}
+
 fn parse_track_list_json(raw: &str) -> Vec<MpvTrackInfo> {
     let Ok(items) = serde_json::from_str::<Vec<MpvTrackInfo>>(raw) else {
         return Vec::new();
@@ -1058,6 +1154,7 @@ fn apply_observed_property(
     state: &RwLock<MpvStateSnapshot>,
     prop_id: u64,
     prop: &MpvEventPropertyRaw,
+    awaiting_restart: &AtomicBool,
 ) {
     let Ok(mut st) = state.write() else {
         return;
@@ -1109,7 +1206,8 @@ fn apply_observed_property(
             }
         }
         PROP_PAUSED_FOR_CACHE => {
-            st.buffering = read_flag().unwrap_or(false);
+            let pfc = read_flag().unwrap_or(false);
+            st.buffering = pfc || awaiting_restart.load(Ordering::SeqCst);
         }
         PROP_IDLE_ACTIVE => {
             if let Some(v) = read_flag() {
@@ -1189,6 +1287,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn classifies_seekable_vod_vs_live_streams_accurately() {
+        assert!(is_seekable_vod_url("http://example.com/movie/u/p/12345.mkv"));
+        assert!(is_seekable_vod_url("https://cdn.example.com/series/u/p/99.mp4?token=abc"));
+        assert!(!is_seekable_vod_url("http://127.0.0.1:41234/stream/1.ts"));
+        assert!(!is_seekable_vod_url("http://127.0.0.1:41234/preview/1.m3u8"));
+        assert!(!is_seekable_vod_url("http://example.com/live/u/p/135439.ts"));
+        assert!(!is_seekable_vod_url("http://example.com/timeshift/u/p/60/2027-01-01:12-00/135439.ts"));
+        assert!(!is_seekable_vod_url("http://example.com/live/u/p/135439.m3u8"));
+    }
+
+    #[test]
     fn parses_mpv_track_list_json_cleanly() {
         let json = r#"[
             {"id":1,"type":"video","codec":"hevc","selected":true},
@@ -1228,10 +1337,13 @@ mod tests {
             ctx,
             last_error: Arc::new(Mutex::new(None)),
             cached_state: Arc::new(RwLock::new(MpvStateSnapshot::default())),
+            awaiting_restart: Arc::new(AtomicBool::new(false)),
             observed: true,
         };
         handle.set_option("vo", "null");
         handle.set_option("ao", "null");
+        handle.set_option("ytdl", "no");
+        handle.set_option("load-scripts", "no");
         let rc = unsafe { (handle.api.initialize)(handle.ctx) };
         assert!(rc >= 0, "mpv_initialize failed with {rc}");
         let ver = handle.get_property("mpv-version").unwrap_or_default();
@@ -1243,6 +1355,9 @@ mod tests {
             assert!(unsafe { observe(handle.ctx, PROP_TRACK_LIST, c_tl.as_ptr(), MPV_FORMAT_STRING) } >= 0);
         }
         handle.set_property("volume", "65").expect("async volume=65 should succeed");
+        handle.set_property("sub-pos", "84").expect("async sub-pos=84 should succeed");
+        handle.set_property("sub-pos", "96").expect("async sub-pos=96 should succeed");
+        handle.set_property("sub-ass-force-margins", "yes").expect("sub-ass-force-margins should succeed");
         handle.set_property("start", "+438").expect("start=+438 should succeed");
         handle.set_property("start", "none").expect("start=none should succeed");
         handle.command(&["stop"]).expect("async stop should succeed");

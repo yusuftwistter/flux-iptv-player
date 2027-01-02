@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { ArrowLeft, CheckCircle2, Clapperboard, Play, RotateCcw, Search, Star } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { formatDuration } from '@/utils/format';
 import { TrailerModal } from '@/components/common/TrailerModal';
 import { AiMediaInsightCard } from '@/components/ai/AiMediaInsightCard';
+import { PosterImage } from '@/components/common/PosterImage';
 import type { SortOrder } from '@/types/iptv';
 
 function seasonEpisodeCode(seasonNum: number, episodeNum: number) {
@@ -60,6 +61,7 @@ export const SeriesPage: React.FC = () => {
 
   const [activeSeasonNum, setActiveSeasonNum] = useState<number | null>(null);
   const [trailerOpen, setTrailerOpen] = useState(false);
+  const loadingMoreRef = useRef(false);
 
   // Full Series Detail View
   if (selectedSeriesDetail || loadingSeriesDetail) {
@@ -123,18 +125,18 @@ export const SeriesPage: React.FC = () => {
           </div>
         ) : (
           <div className="flex-1 overflow-y-auto p-6">
-            {/* Hero Header with Dynamic Ambient Glow */}
-            <div className="relative mb-6 flex flex-col gap-6 overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/60 p-5 md:flex-row">
-              {settings.ambientGlow !== false && (detail.backdrop || detail.series.poster) && (
-                <div
-                  className="pointer-events-none absolute inset-0 opacity-15 blur-xl"
-                  style={{
-                    backgroundImage: `url(${detail.backdrop || detail.series.poster})`,
-                    backgroundSize: 'cover',
-                    backgroundPosition: 'center',
-                  }}
-                />
-              )}
+            {/* Hero Header with lightweight CSS Ambient Glow (no scaled backdrop image repaint on scroll) */}
+            <div
+              className="relative mb-6 flex flex-col gap-6 overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/60 p-5 md:flex-row"
+              style={
+                settings.ambientGlow !== false
+                  ? {
+                      background:
+                        'radial-gradient(ellipse 70% 80% at 12% 10%, rgba(168, 85, 247, 0.12), transparent 65%), #0d121f',
+                    }
+                  : { backgroundColor: '#0d121f' }
+              }
+            >
               {detail.series.poster && (
                 <div className="relative z-10 h-56 w-40 shrink-0 overflow-hidden rounded-xl shadow-lg">
                   <img
@@ -467,8 +469,15 @@ export const SeriesPage: React.FC = () => {
           className="flex-1 overflow-y-auto p-5"
           onScroll={(e) => {
             const el = e.currentTarget;
-            if (seriesHasMore && el.scrollHeight - el.scrollTop - el.clientHeight < 600) {
-              void loadSeriesItems(true);
+            if (
+              seriesHasMore &&
+              !loadingMoreRef.current &&
+              el.scrollHeight - el.scrollTop - el.clientHeight < 1400
+            ) {
+              loadingMoreRef.current = true;
+              void loadSeriesItems(true).finally(() => {
+                loadingMoreRef.current = false;
+              });
             }
           }}
         >
@@ -479,7 +488,7 @@ export const SeriesPage: React.FC = () => {
           ) : (
             <>
               <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-                {seriesItems.map((sr) => {
+                {seriesItems.map((sr, idx) => {
                 const hasProgress = Boolean(sr.progressSec && sr.progressSec > 10);
                 const pct =
                   hasProgress && sr.durationSec && sr.durationSec > 0
@@ -491,20 +500,13 @@ export const SeriesPage: React.FC = () => {
                   onClick={() => void openSeriesDetail(sr)}
                   className="perf-poster-card group cursor-pointer overflow-hidden rounded-2xl border border-slate-800/80 bg-slate-900/60 transition hover:border-purple-500/60 hover:-translate-y-0.5"
                 >
-                  <div className="relative aspect-[2/3] w-full overflow-hidden bg-slate-950">
-                    {sr.poster ? (
-                      <img
-                        src={sr.poster}
-                        alt={sr.name}
-                        loading="lazy"
-                        decoding="async"
-                        className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
-                      />
-                    ) : (
-                      <div className="flex h-full items-center justify-center text-slate-700">
-                        <Clapperboard className="h-10 w-10" />
-                      </div>
-                    )}
+                  <div className="relative aspect-[2/3] w-full overflow-hidden bg-slate-900">
+                    <PosterImage
+                      src={sr.poster}
+                      alt={sr.name}
+                      kind="series"
+                      eager={idx < 24}
+                    />
                     {sr.rating && (
                       <span className="absolute left-2 top-2 rounded-md bg-black/80 px-1.5 py-0.5 text-[10px] font-bold text-amber-400">
                         ★ {sr.rating}

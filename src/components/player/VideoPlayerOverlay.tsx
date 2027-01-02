@@ -34,7 +34,7 @@ import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
 import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
 import { useAppStore } from '@/store/useAppStore';
 import { playerEngine } from '@/player/engine';
-import { isTauriRuntime } from '@/services/api';
+import { api, isTauriRuntime } from '@/services/api';
 import { syncSystemAudioMute, useSystemAudioMute } from '@/hooks/useSystemAudioMute';
 import {
   computeEpgProgress,
@@ -118,6 +118,7 @@ export const VideoPlayerOverlay: React.FC = () => {
   const [hudVisible, setHudVisible] = useState(true);
   const hudVisibleRef = useRef(true);
   const lastHudBumpRef = useRef(0);
+  const lastMousePosRef = useRef<{ x: number; y: number } | null>(null);
   const hoverTooltipRef = useRef<HTMLDivElement | null>(null);
   const hoverLineRef = useRef<HTMLDivElement | null>(null);
   const scrubAnchorNowRef = useRef<number | null>(null);
@@ -131,6 +132,7 @@ export const VideoPlayerOverlay: React.FC = () => {
   const [scrubValue, setScrubValue] = useState(0);
   const [nowTs, setNowTs] = useState(() => Math.floor(Date.now() / 1000));
   const [bufferingSince, setBufferingSince] = useState<number | null>(null);
+  const [showMidBufferingCard, setShowMidBufferingCard] = useState(false);
 
   // Number-key direct channel jump OSD (e.g. typing "12")
   const [channelDigits, setChannelDigits] = useState('');
@@ -171,6 +173,20 @@ export const VideoPlayerOverlay: React.FC = () => {
     }
     setBufferingSince(null);
   }, [isPlayerOpen, player.buffering, player.error, activeMedia?.streamUrl]);
+
+  const playbackAlreadyStartedForDelay = player.stats.width > 0 && player.timePos > 1;
+  useEffect(() => {
+    if (!isPlayerOpen || !player.buffering || player.error) {
+      setShowMidBufferingCard(false);
+      return;
+    }
+    if (!playbackAlreadyStartedForDelay) {
+      setShowMidBufferingCard(true);
+      return;
+    }
+    const t = setTimeout(() => setShowMidBufferingCard(true), 450);
+    return () => clearTimeout(t);
+  }, [isPlayerOpen, player.buffering, player.error, playbackAlreadyStartedForDelay]);
 
   // Preview mute stays in the preview. Opening the player starts with its own sound.
   useEffect(() => {
@@ -315,6 +331,16 @@ export const VideoPlayerOverlay: React.FC = () => {
     return list.slice(0, 150);
   }, [showChannelDrawer, channels, drawerSearch]);
 
+  const hudHoldRef = useRef(false);
+  hudHoldRef.current =
+    showTracksMenu ||
+    showVideoMenu ||
+    showClockPicker ||
+    showEpgDrawerInPlayer ||
+    showChannelDrawer ||
+    isScrubbing ||
+    player.paused;
+
   const bumpHud = (force = false) => {
     const now = Date.now();
     if (!hudVisibleRef.current) {
@@ -326,19 +352,11 @@ export const VideoPlayerOverlay: React.FC = () => {
     lastHudBumpRef.current = now;
     if (hudTimerRef.current) clearTimeout(hudTimerRef.current);
     hudTimerRef.current = setTimeout(() => {
-      if (
-        !showTracksMenu &&
-        !showVideoMenu &&
-        !showClockPicker &&
-        !showEpgDrawerInPlayer &&
-        !showChannelDrawer &&
-        !isScrubbing &&
-        !player.paused
-      ) {
+      if (!hudHoldRef.current) {
         hudVisibleRef.current = false;
         setHudVisible(false);
       }
-    }, 3800);
+    }, 3200);
   };
 
   useEffect(() => {
@@ -350,6 +368,7 @@ export const VideoPlayerOverlay: React.FC = () => {
   }, [
     isPlayerOpen,
     player.paused,
+    isScrubbing,
     showTracksMenu,
     showVideoMenu,
     showClockPicker,
@@ -357,13 +376,43 @@ export const VideoPlayerOverlay: React.FC = () => {
     showChannelDrawer,
   ]);
 
+  // Lift subtitles cleanly above the bottom player bar while HUD is visible,
+  // and return them to the cinema bottom margin when HUD and mouse auto-hide.
+  useEffect(() => {
+    if (!isPlayerOpen || player.engine !== 'libmpv' || !isTauriRuntime()) return;
+    const subPos = isMiniPlayer && hudVisible ? '70' : hudVisible ? '80' : '95';
+    void api.mpvSetProperty('sub-pos', subPos).catch(() => {});
+  }, [
+    isPlayerOpen,
+    hudVisible,
+    isMiniPlayer,
+    player.engine,
+    player.stats.width > 0,
+    activeMedia?.streamUrl,
+  ]);
+
   useEffect(() => {
     const hideCursor = isPlayerOpen && !hudVisible;
     document.documentElement.classList.toggle('player-cursor-hidden', hideCursor);
     document.body.classList.toggle('player-cursor-hidden', hideCursor);
-    return () => {
+    if (isTauriRuntime()) {
+      void getCurrentWindow().setCursorVisible(!hideCursor).catch(() => {});
+    }
+    const restoreOnBlur = () => {
       document.documentElement.classList.remove('player-cursor-hidden');
       document.body.classList.remove('player-cursor-hidden');
+      if (isTauriRuntime()) {
+        void getCurrentWindow().setCursorVisible(true).catch(() => {});
+      }
+    };
+    window.addEventListener('blur', restoreOnBlur);
+    return () => {
+      window.removeEventListener('blur', restoreOnBlur);
+      document.documentElement.classList.remove('player-cursor-hidden');
+      document.body.classList.remove('player-cursor-hidden');
+      if (isTauriRuntime()) {
+        void getCurrentWindow().setCursorVisible(true).catch(() => {});
+      }
     };
   }, [isPlayerOpen, hudVisible]);
 
@@ -407,12 +456,26 @@ export const VideoPlayerOverlay: React.FC = () => {
   };
 
   const handleClose = async () => {
-    if (isMiniPlayer && isTauriRuntime()) {
+    document.documentElement.classList.remove('player-cursor-hidden');
+    document.body.classList.remove('player-cursor-hidden');
+    if (isTauriRuntime()) {
       try {
-        await restoreNormalWindow(getCurrentWindow());
+        const win = getCurrentWindow();
+        await win.setCursorVisible(true).catch(() => {});
+        const currentlyFullscreen = isFullscreen || (await win.isFullscreen());
+        if (currentlyFullscreen) {
+          await win.setFullscreen(false);
+        }
+        setIsFullscreen(false);
+        if (isMiniPlayer) {
+          await restoreNormalWindow(win);
+        }
       } catch {
         // Ignore
       }
+    } else if (document.fullscreenElement) {
+      await document.exitFullscreen().catch(() => {});
+      setIsFullscreen(false);
     }
     await closePlayer();
   };
@@ -530,7 +593,16 @@ export const VideoPlayerOverlay: React.FC = () => {
         else if (showClockPicker) setShowClockPicker(false);
         else if (showChannelDrawer) setShowChannelDrawer(false);
         else if (showEpgDrawerInPlayer) setShowEpgDrawerInPlayer(false);
-        else if (isFullscreen) void toggleFullscreen();
+        else if (isFullscreen) {
+          void toggleFullscreen();
+        } else if (isTauriRuntime()) {
+          void getCurrentWindow()
+            .isFullscreen()
+            .then((fs) => {
+              if (fs) return getCurrentWindow().setFullscreen(false).then(() => setIsFullscreen(false));
+            })
+            .catch(() => {});
+        }
         break;
     }
   };
@@ -733,7 +805,14 @@ export const VideoPlayerOverlay: React.FC = () => {
       className={`fixed inset-0 z-50 flex flex-col justify-between overflow-hidden ${
         isWebEngine || !hasVideoFrame ? 'bg-[#05070c]' : 'mpv-transparent-stage'
       } ${!hudVisible ? 'cursor-none' : ''}`}
-      onMouseMove={() => bumpHud(false)}
+      onMouseMove={(e) => {
+        const prev = lastMousePosRef.current;
+        if (prev && Math.abs(e.clientX - prev.x) <= 2 && Math.abs(e.clientY - prev.y) <= 2) {
+          return;
+        }
+        lastMousePosRef.current = { x: e.clientX, y: e.clientY };
+        bumpHud(false);
+      }}
       onClick={() => {
         if (showTracksMenu) setShowTracksMenu(false);
         if (showVideoMenu) setShowVideoMenu(false);
@@ -793,7 +872,7 @@ export const VideoPlayerOverlay: React.FC = () => {
       )}
 
       {/* Buffering / Error Center State with Retry & Auto-Reconnect */}
-      {(player.buffering || player.error) && (
+      {((player.buffering && showMidBufferingCard) || player.error) && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           {player.error ? (
             <div

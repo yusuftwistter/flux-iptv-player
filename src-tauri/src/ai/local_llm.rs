@@ -620,7 +620,7 @@ fn inference_threads() -> usize {
     if cores <= 2 {
         1
     } else {
-        (cores / 2).clamp(2, 6)
+        (cores / 2).clamp(2, 4)
     }
 }
 
@@ -629,8 +629,12 @@ fn batch_inference_threads() -> usize {
     if cores <= 2 {
         1
     } else {
-        (cores / 2).clamp(2, 8)
+        (cores / 2).clamp(2, 6)
     }
+}
+
+pub fn shutdown() {
+    unload_server();
 }
 
 fn touch() {

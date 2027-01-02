@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import pkg from '../../package.json';
 import { api, isTauriRuntime } from '@/services/api';
 import { playerEngine, type PlayerSnapshot } from '@/player/engine';
@@ -1565,13 +1566,25 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const closingMedia = get().activeMedia;
     const activeTab = get().activeTab;
     await playerEngine.stop();
-    if (isTauriRuntime() && (closingMedia?.mode !== 'live' || activeTab !== 'live')) {
-      await api.streamBridgeStop().catch(() => {});
+    if (isTauriRuntime()) {
+      try {
+        const win = getCurrentWindow();
+        await win.setCursorVisible(true).catch(() => {});
+        if (get().isFullscreen || (await win.isFullscreen().catch(() => false))) {
+          await win.setFullscreen(false).catch(() => {});
+        }
+      } catch {
+        // Ignore window restore errors
+      }
+      if (closingMedia?.mode !== 'live' || activeTab !== 'live') {
+        await api.streamBridgeStop().catch(() => {});
+      }
     }
     set({
       isPlayerOpen: false,
       activeMedia: null,
       showEpgDrawerInPlayer: false,
+      isFullscreen: false,
       isMiniPlayer: false,
     });
     await Promise.all([

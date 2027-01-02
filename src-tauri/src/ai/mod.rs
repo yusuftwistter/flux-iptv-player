@@ -1569,7 +1569,7 @@ fn find_similar_in_catalog(
     seen.insert(cur_clean.clone());
 
     if kind == "series" {
-        if let Ok(pool) = db.list_series_candidates_for_ai(profile_id, &search_terms, 80) {
+        if let Ok(pool) = db.list_series_similar_candidates_for_ai(profile_id, &search_terms, 120) {
             for (item, cn) in pool {
                 let key = clean_dedup_name(&clean_media_title(&item.name));
                 if key == cur_clean || !seen.insert(key) {
@@ -1630,7 +1630,7 @@ fn find_similar_in_catalog(
                 }
             }
         }
-    } else if let Ok(pool) = db.list_vod_candidates_for_ai(profile_id, &search_terms, 80) {
+    } else if let Ok(pool) = db.list_vod_similar_candidates_for_ai(profile_id, &search_terms, 120) {
         for (item, cn) in pool {
             let key = clean_dedup_name(&clean_media_title(&item.name));
             if key == cur_clean || !seen.insert(key) {
@@ -1700,7 +1700,7 @@ fn find_similar_in_catalog(
 }
 
 pub async fn enrich_media_insight(
-    db: &Database,
+    db: std::sync::Arc<Database>,
     profile_id: Option<&str>,
     title: &str,
     kind: &str,
@@ -1726,17 +1726,56 @@ pub async fn enrich_media_insight(
             parsed.cached = true;
             if parsed.similar_items.is_empty() {
                 if let Some(pid) = profile_id {
-                    parsed.similar_items =
-                        find_similar_in_catalog(db, pid, title, kind, genre, director, cast);
+                    let db_bg = std::sync::Arc::clone(&db);
+                    let pid_s = pid.to_string();
+                    let title_s = title.to_string();
+                    let kind_s = kind.to_string();
+                    let genre_s = genre.map(str::to_string);
+                    let dir_s = director.map(str::to_string);
+                    let cast_s = cast.map(str::to_string);
+                    parsed.similar_items = tokio::task::spawn_blocking(move || {
+                        find_similar_in_catalog(
+                            &db_bg,
+                            &pid_s,
+                            &title_s,
+                            &kind_s,
+                            genre_s.as_deref(),
+                            dir_s.as_deref(),
+                            cast_s.as_deref(),
+                        )
+                    })
+                    .await
+                    .unwrap_or_default();
                 }
             }
             return Ok(parsed);
         }
     }
 
-    let similar_items = profile_id
-        .map(|pid| find_similar_in_catalog(db, pid, title, kind, genre, director, cast))
-        .unwrap_or_default();
+    let similar_items = if let Some(pid) = profile_id {
+        let db_bg = std::sync::Arc::clone(&db);
+        let pid_s = pid.to_string();
+        let title_s = title.to_string();
+        let kind_s = kind.to_string();
+        let genre_s = genre.map(str::to_string);
+        let dir_s = director.map(str::to_string);
+        let cast_s = cast.map(str::to_string);
+        tokio::task::spawn_blocking(move || {
+            find_similar_in_catalog(
+                &db_bg,
+                &pid_s,
+                &title_s,
+                &kind_s,
+                genre_s.as_deref(),
+                dir_s.as_deref(),
+                cast_s.as_deref(),
+            )
+        })
+        .await
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
 
     if has_remote_config(&settings) {
         let system_prompt = "Sen sinema ve dizi eleştirmeni bir Türkçe AI asistanısın. \
@@ -1795,10 +1834,12 @@ Yanıtı SADECE şu JSON formatında ver: \
         }
     }
 
-    // If no remote AI is configured but the local 1.5B Turkish model is ready, generate
-    // a genuine spoiler-free Turkish critic insight locally and cache it for 14 days.
+    // Only ask the local Turkish 1.5B LLM if llama-server is ALREADY warm in memory —
+    // never cold-boot a 1.1 GB CPU model just for a movie/series insight card (keeps UI instant
+    // and avoids post-analysis CPU contention).
     let local_provider = settings.ai_provider == "local" || settings.ai_provider.trim().is_empty();
-    if local_provider && local_llm::using_turkish_model() && local_llm::status().ready {
+    let local_st = local_llm::status();
+    if local_provider && local_llm::using_turkish_model() && local_st.ready && local_st.loaded {
         let local_system = "Sen kısa ve özgün Türkçe sinema yorumcususun. \
 Verilen existingPlot metnini kopyalamadan yalnızca şu JSON şemasını döndür: \
 {\"summary\":\"Atmosfer ve tempo hakkında spoiler'sız 2 cümle Türkçe yorum\",\
@@ -1819,8 +1860,8 @@ Verilen existingPlot metnini kopyalamadan yalnızca şu JSON şemasını döndü
         .to_string();
 
         if let Ok(Some(raw)) = tokio::time::timeout(
-            Duration::from_millis(local_llm::query_budget_ms()),
-            local_llm::complete_json(local_system, &local_user, 220),
+            Duration::from_millis(4500),
+            local_llm::complete_json(local_system, &local_user, 160),
         )
         .await
         {

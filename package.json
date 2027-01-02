@@ -1,7 +1,7 @@
 {
   "name": "fluxiptv",
   "private": true,
-  "version": "1.1.7",
+  "version": "1.2.0",
   "type": "module",
   "description": "Professional Cross-Platform IPTV Player for Windows & Linux with Catch-up, Timeshift, Xtream Codes, M3U/M3U8, EPG and VOD",
   "scripts": {

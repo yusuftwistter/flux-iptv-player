@@ -27,14 +27,21 @@ pub const DEFAULT_FLUX_USER_AGENT: &str =
     concat!("Flux IPTV Player/", env!("CARGO_PKG_VERSION"));
 
 const TS_PACKET_SIZE: usize = 188;
-const MAX_RAM_SEGMENTS: usize = 6;
-const MAX_RECENT_RAW_BYTES: usize = 3 * 1024 * 1024;
-const PREBUFFER_TARGET_BYTES: usize = 1200 * 1024;
-const MIN_SEG_DURATION_MS: u128 = 1100;
-const MAX_SEG_DURATION_MS: u128 = 2400;
+const MAX_RAM_SEGMENTS: usize = 16;
+const PLAYLIST_WINDOW_SEGMENTS: usize = 8;
+// Keep up to 16 MiB so the IPTV server's full initial prebuffer burst (often 10–15 MiB / ~8s on
+// RAW 1080p/4K channels) is preserved instead of truncated down to <1s before libmpv connects.
+const MAX_RECENT_RAW_BYTES: usize = 16 * 1024 * 1024;
+const PREBUFFER_TARGET_BYTES: usize = 8 * 1024 * 1024;
+const PREBUFFER_HARD_MAX_BYTES: usize = 12 * 1024 * 1024;
+const PREBUFFER_MIN_STEADY_BYTES: usize = 512 * 1024;
+const PREBUFFER_TARGET_AGE: Duration = Duration::from_secs(5);
+const TARGET_SEG_MEDIA_SEC: f64 = 2.0;
+const MAX_SEG_MEDIA_SEC: f64 = 5.0;
 const MIN_SEG_BYTES: usize = 64 * 1024;
+const MAX_SEG_BYTES: usize = 10 * 1024 * 1024;
 const PREVIEW_IDLE_TIMEOUT: Duration = Duration::from_secs(9);
-const RELEASED_GRACE_PERIOD: Duration = Duration::from_millis(650);
+const RELEASED_GRACE_PERIOD: Duration = Duration::from_millis(900);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,6 +64,7 @@ struct RawChunk {
     seq: u64,
     data: Arc<[u8]>,
     has_pat: bool,
+    received_at: Instant,
 }
 
 struct LiveSession {
@@ -252,14 +260,23 @@ pub async fn prepare_stream(
     let bridge = ensure_bridge().await?;
     let _guard = bridge.switch_lock.lock().await;
 
+    let is_native_hls = is_hls_url(url);
+    let preview_uses_hls = cfg!(not(target_os = "linux")) || is_native_hls;
+
     // Check if we can reuse the already-open upstream connection (e.g. Preview -> Fullscreen on same channel!)
     if let Some(existing) = bridge.active.read().await.clone() {
         let has_err = existing.upstream_error.read().await.is_some();
         if existing.upstream_url == url && existing.user_agent == ua && !has_err {
-            if consumer == "preview" {
+            if consumer == "preview" && preview_uses_hls {
+                if !existing.preview_active.load(Ordering::SeqCst) {
+                    // Returning from fullscreen after an arbitrary duration: purge old stale
+                    // preview segments so hls.js never jumps minutes back in time.
+                    existing.segments.write().await.clear();
+                }
                 existing.touch_hls();
             } else {
-                // Live player is taking over; cancel any pending idle-release timer.
+                // Direct raw TS subscriber (fullscreen libmpv or Linux native GStreamer preview):
+                // cancel any pending idle-release timer so handoff stays on the same socket.
                 *existing.preview_released_at.lock().await = None;
                 *existing.live_released_at.lock().await = None;
                 *existing.last_hls_activity.lock().await = Instant::now();
@@ -268,7 +285,7 @@ pub async fn prepare_stream(
             return Ok(BridgePrepareResult {
                 session_id: existing.id,
                 local_url,
-                stream_kind: if existing.is_native_hls {
+                stream_kind: if existing.is_native_hls || (consumer == "preview" && preview_uses_hls) {
                     "hls".to_string()
                 } else {
                     "ts".to_string()
@@ -293,10 +310,9 @@ pub async fn prepare_stream(
         tokio::time::sleep(Duration::from_millis(75)).await;
     }
 
-    let is_native_hls = is_hls_url(url);
     let http = build_http_client(&ua)?;
     let session_id = bridge.next_id.fetch_add(1, Ordering::SeqCst);
-    let (raw_tx, _) = broadcast::channel::<RawChunk>(256);
+    let (raw_tx, _) = broadcast::channel::<RawChunk>(4096);
 
     let session = Arc::new(LiveSession {
         id: session_id,
@@ -312,7 +328,7 @@ pub async fn prepare_stream(
         cancelled: AtomicBool::new(false),
         upstream_error: RwLock::new(None),
         raw_subscribers: AtomicUsize::new(0),
-        preview_active: AtomicBool::new(consumer == "preview"),
+        preview_active: AtomicBool::new(consumer == "preview" && preview_uses_hls),
         last_hls_activity: Mutex::new(Instant::now()),
         preview_released_at: Mutex::new(None),
         live_released_at: Mutex::new(None),
@@ -333,7 +349,7 @@ pub async fn prepare_stream(
     Ok(BridgePrepareResult {
         session_id,
         local_url,
-        stream_kind: if is_native_hls {
+        stream_kind: if is_native_hls || (consumer == "preview" && preview_uses_hls) {
             "hls".to_string()
         } else {
             "ts".to_string()
@@ -343,10 +359,24 @@ pub async fn prepare_stream(
 }
 
 fn build_local_url(port: u16, session_id: u64, is_native_hls: bool, consumer: &str) -> String {
-    if is_native_hls || consumer == "preview" {
-        format!("http://127.0.0.1:{port}/preview/{session_id}.m3u8")
-    } else {
+    if is_native_hls {
+        return format!("http://127.0.0.1:{port}/preview/{session_id}.m3u8");
+    }
+    // On Linux WebKitGTK, native GStreamer decodes continuous raw MPEG-TS (`/stream/<id>.ts`)
+    // directly with hardware VA-API + MP2/AC-3/AAC audio and zero HLS segment boundaries or MSE
+    // audio drops. On Windows WebView2 (Chromium), preview uses RAM HLS (`/preview/<id>.m3u8`).
+    #[cfg(target_os = "linux")]
+    {
+        let _ = consumer;
         format!("http://127.0.0.1:{port}/stream/{session_id}.ts")
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        if consumer == "preview" {
+            format!("http://127.0.0.1:{port}/preview/{session_id}.m3u8")
+        } else {
+            format!("http://127.0.0.1:{port}/stream/{session_id}.ts")
+        }
     }
 }
 
@@ -383,6 +413,7 @@ pub async fn stop_all() {
 
 async fn run_ts_upstream(session: Arc<LiveSession>) {
     let mut segmenter = TsSegmenter::new();
+    let mut segmenter_was_active = session.preview_active.load(Ordering::Relaxed);
     let mut reconnect_attempts = 0u32;
     let mut chunk_seq = 0u64;
     let mut recent_bytes = 0usize;
@@ -437,6 +468,7 @@ async fn run_ts_upstream(session: Arc<LiveSession>) {
                         seq: chunk_seq,
                         data: Arc::clone(&shared),
                         has_pat: chunk_contains_pat(chunk.as_ref()),
+                        received_at: Instant::now(),
                     };
                     {
                         let mut ring = session.recent_raw.write().await;
@@ -450,14 +482,40 @@ async fn run_ts_upstream(session: Arc<LiveSession>) {
                     }
                     let _ = session.raw_tx.send(raw_chunk);
 
-                    if let Some(seg) = segmenter.push(chunk.as_ref()) {
-                        let mut segs = session.segments.write().await;
-                        segs.push_back(seg);
-                        while segs.len() > MAX_RAM_SEGMENTS {
-                            segs.pop_front();
+                    if session.preview_active.load(Ordering::Relaxed) {
+                        let produced = if !segmenter_was_active {
+                            // Returning from fullscreen: seed fresh live-edge segments straight
+                            // from the recent raw ring buffer (which already includes `chunk`)
+                            // so preview resumes instantly at the live edge with zero rewind!
+                            segmenter.reset_stream_state();
+                            segmenter_was_active = true;
+                            let seed_chunks = {
+                                let ring = session.recent_raw.read().await;
+                                select_prebuffer_chunks(&ring, Instant::now()).0
+                            };
+                            let mut seeded = Vec::new();
+                            for buf in seed_chunks {
+                                seeded.extend(segmenter.push(&buf));
+                            }
+                            seeded
+                        } else {
+                            segmenter.push(chunk.as_ref())
+                        };
+                        if !produced.is_empty() {
+                            let mut segs = session.segments.write().await;
+                            for seg in produced {
+                                segs.push_back(seg);
+                                while segs.len() > MAX_RAM_SEGMENTS {
+                                    segs.pop_front();
+                                }
+                            }
+                            drop(segs);
+                            session.seg_notify.notify_waiters();
                         }
-                        drop(segs);
-                        session.seg_notify.notify_waiters();
+                    } else if segmenter_was_active {
+                        segmenter.reset_stream_state();
+                        session.segments.write().await.clear();
+                        segmenter_was_active = false;
                     }
                 }
                 Ok(Ok(None)) => break, // EOF
@@ -481,36 +539,64 @@ async fn run_ts_upstream(session: Arc<LiveSession>) {
     }
 }
 
-/// Syncs raw incoming bytes to 188-byte MPEG-TS packets, caches PAT/PMT, and emits
-/// clean self-contained HLS segments aligned to PAT packets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VideoCodec {
+    Unknown,
+    H264,
+    Hevc,
+}
+
+/// Syncs raw incoming bytes to 188-byte MPEG-TS packets, tracks strictly monotonic 90 kHz video
+/// PES DTS/PTS timestamps (immune to H.264/HEVC B-frame PTS reorder dips), caches PAT/PMT, and
+/// emits keyframe-aligned HLS segments with exact `#EXTINF` durations.
 struct TsSegmenter {
     pending: Vec<u8>,
     current: Vec<u8>,
     seg_started_at: Instant,
+    seg_start_ts: Option<u64>,
+    seg_max_delta: u64,
     next_seq: u64,
     last_pat: Option<[u8; TS_PACKET_SIZE]>,
     pmt_pid: Option<u16>,
     last_pmt: Option<[u8; TS_PACKET_SIZE]>,
+    video_codec: VideoCodec,
     current_has_pat: bool,
+    seen_first_keyframe: bool,
 }
 
 impl TsSegmenter {
     fn new() -> Self {
         Self {
             pending: Vec::with_capacity(TS_PACKET_SIZE * 64),
-            current: Vec::with_capacity(512 * 1024),
+            current: Vec::with_capacity(1024 * 1024),
             seg_started_at: Instant::now(),
+            seg_start_ts: None,
+            seg_max_delta: 0,
             next_seq: 1,
             last_pat: None,
             pmt_pid: None,
             last_pmt: None,
+            video_codec: VideoCodec::Unknown,
             current_has_pat: false,
+            seen_first_keyframe: false,
         }
     }
 
-    fn push(&mut self, bytes: &[u8]) -> Option<TsSegment> {
+    /// Clear partial packet buffers when preview resumes after being suspended, keeping `next_seq`
+    /// monotonic so HLS players never see media-sequence go backwards.
+    fn reset_stream_state(&mut self) {
+        self.pending.clear();
+        self.current.clear();
+        self.seg_started_at = Instant::now();
+        self.seg_start_ts = None;
+        self.seg_max_delta = 0;
+        self.current_has_pat = false;
+        self.seen_first_keyframe = false;
+    }
+
+    fn push(&mut self, bytes: &[u8]) -> Vec<TsSegment> {
         self.pending.extend_from_slice(bytes);
-        let mut produced: Option<TsSegment> = None;
+        let mut produced = Vec::new();
 
         while self.pending.len() >= TS_PACKET_SIZE * 2 {
             // Ensure sync byte 0x47 alignment
@@ -533,25 +619,62 @@ impl TsSegmenter {
             let is_pat = pid == 0x0000 && pusi;
             let is_pmt = self.pmt_pid.map(|p| p == pid && pusi).unwrap_or(false);
 
-            let elapsed_ms = self.seg_started_at.elapsed().as_millis();
-            let should_cut = (self.current.len() >= MIN_SEG_BYTES
-                && ((elapsed_ms >= MIN_SEG_DURATION_MS && is_pat)
-                    || elapsed_ms >= MAX_SEG_DURATION_MS))
-                || (self.current.len() >= 1024 * 1024 && elapsed_ms >= 400 && is_pat)
-                || self.current.len() >= 2 * 1024 * 1024;
-
-            if should_cut {
-                produced = Some(self.finalize_segment(elapsed_ms));
-            }
-
             if is_pat {
                 self.last_pat = Some(pkt);
                 if let Some(extracted_pmt) = extract_pmt_pid_from_pat(&pkt) {
                     self.pmt_pid = Some(extracted_pmt);
                 }
-                self.current_has_pat = true;
             } else if is_pmt {
                 self.last_pmt = Some(pkt);
+                if let Some(codec) = extract_video_codec_from_pmt(&pkt) {
+                    self.video_codec = codec;
+                }
+            }
+
+            let (video_ts, is_video_keyframe) = inspect_video_pes_packet(&pkt, self.video_codec);
+            if is_video_keyframe {
+                self.seen_first_keyframe = true;
+            }
+            // Drop leading orphan P/B-frames before the very first keyframe (max 2s guard)
+            // so segment #1 starts cleanly on an IDR frame with zero grey macroblocks.
+            if !self.seen_first_keyframe
+                && self.current.is_empty()
+                && self.seg_started_at.elapsed() < Duration::from_secs(2)
+            {
+                continue;
+            }
+
+            // Advance monotonic forward media duration from 90 kHz DTS (or PTS if DTS absent).
+            // B-frame reorder dips (`pts_diff_90khz == None`) are safely ignored instead of
+            // wrapping to 95,443s or falling back to inaccurate wall-clock durations.
+            if let (Some(start), Some(cur)) = (self.seg_start_ts, video_ts) {
+                if let Some(delta) = pts_diff_90khz(start, cur) {
+                    if delta > self.seg_max_delta {
+                        self.seg_max_delta = delta;
+                    }
+                }
+            }
+            let media_sec = if self.seg_start_ts.is_some() {
+                (self.seg_max_delta as f64) / 90_000.0
+            } else {
+                self.seg_started_at.elapsed().as_secs_f64()
+            };
+
+            let should_cut = self.current.len() >= MIN_SEG_BYTES
+                && ((is_video_keyframe && media_sec >= TARGET_SEG_MEDIA_SEC)
+                    || (is_pat && media_sec >= MAX_SEG_MEDIA_SEC)
+                    || self.current.len() >= MAX_SEG_BYTES);
+
+            if should_cut {
+                produced.push(self.finalize_segment(media_sec));
+                // Next segment begins right at this keyframe/PAT packet's monotonic timestamp.
+                self.seg_start_ts = video_ts;
+                self.seg_max_delta = 0;
+            } else if self.seg_start_ts.is_none() {
+                if let Some(ts) = video_ts {
+                    self.seg_start_ts = Some(ts);
+                    self.seg_max_delta = 0;
+                }
             }
 
             if self.current.is_empty() && !is_pat {
@@ -563,6 +686,9 @@ impl TsSegmenter {
                     self.current.extend_from_slice(&pmt);
                 }
             }
+            if is_pat {
+                self.current_has_pat = true;
+            }
 
             self.current.extend_from_slice(&pkt);
         }
@@ -570,7 +696,7 @@ impl TsSegmenter {
         produced
     }
 
-    fn finalize_segment(&mut self, elapsed_ms: u128) -> TsSegment {
+    fn finalize_segment(&mut self, duration_sec: f64) -> TsSegment {
         let mut data = Vec::with_capacity(self.current.len() + TS_PACKET_SIZE * 2);
         if !self.current_has_pat {
             if let Some(pat) = self.last_pat {
@@ -583,15 +709,159 @@ impl TsSegmenter {
         data.append(&mut self.current);
         self.current_has_pat = false;
         self.seg_started_at = Instant::now();
+        self.seg_start_ts = None;
+        self.seg_max_delta = 0;
         let seq = self.next_seq;
         self.next_seq += 1;
-        let duration_sec = ((elapsed_ms as f64) / 1000.0).clamp(0.5, 4.0);
+        let clamped_dur = if duration_sec.is_finite() && duration_sec > 0.2 {
+            duration_sec.clamp(0.5, 8.0)
+        } else {
+            TARGET_SEG_MEDIA_SEC
+        };
         TsSegment {
             seq,
-            duration_sec,
+            duration_sec: clamped_dur,
             data: Arc::from(data),
         }
     }
+}
+
+fn parse_mpeg_ts_33(bytes: &[u8]) -> u64 {
+    let b0 = bytes[0] as u64;
+    let b1 = bytes[1] as u64;
+    let b2 = bytes[2] as u64;
+    let b3 = bytes[3] as u64;
+    let b4 = bytes[4] as u64;
+    ((b0 & 0x0E) << 29) | (b1 << 22) | ((b2 & 0xFE) << 14) | (b3 << 7) | (b4 >> 1)
+}
+
+/// Computes forward 33-bit 90 kHz timestamp delta (`end - start`), tolerating normal wraparound
+/// while rejecting backwards B-frame reorder dips or wild stream discontinuities.
+fn pts_diff_90khz(start: u64, end: u64) -> Option<u64> {
+    const MOD_33: u64 = 1u64 << 33;
+    const MAX_VALID_DELTA: u64 = 90_000 * 15; // 15 seconds max per segment
+    let diff = end.wrapping_sub(start) & (MOD_33 - 1);
+    if diff <= MAX_VALID_DELTA {
+        Some(diff)
+    } else {
+        None
+    }
+}
+
+/// Inspects an MPEG-TS packet for a Video PES header (`stream_id` `0xE0..=0xEF`), returning
+/// `(optional_monotonic_ts_90khz, is_keyframe)`. Prefers DTS over PTS when both are present so
+/// H.264/HEVC B-frame reordering never causes backwards timestamp dips, and matches codec-specific
+/// NAL start codes so H.264 P-frames (`0x41`) are NEVER misclassified as HEVC VPS (`32`).
+fn inspect_video_pes_packet(
+    pkt: &[u8; TS_PACKET_SIZE],
+    codec: VideoCodec,
+) -> (Option<u64>, bool) {
+    let pusi = (pkt[1] & 0x40) != 0;
+    if !pusi {
+        return (None, false);
+    }
+    let afc = (pkt[3] >> 4) & 0x03;
+    let mut off = 4usize;
+    let mut has_rai = false;
+    if afc == 2 || afc == 3 {
+        let af_len = pkt[4] as usize;
+        if af_len >= 1 && (pkt[5] & 0x40) != 0 {
+            has_rai = true;
+        }
+        off = 5 + af_len;
+    }
+    if afc == 2 || afc == 0 || off + 9 > TS_PACKET_SIZE {
+        return (None, false);
+    }
+    if pkt[off] != 0x00 || pkt[off + 1] != 0x00 || pkt[off + 2] != 0x01 {
+        return (None, false);
+    }
+    let stream_id = pkt[off + 3];
+    if !(0xE0..=0xEF).contains(&stream_id) {
+        return (None, false);
+    }
+
+    let pts_dts_flags = pkt[off + 7] & 0xC0;
+    let ts = if pts_dts_flags == 0xC0 && off + 19 <= TS_PACKET_SIZE {
+        Some(parse_mpeg_ts_33(&pkt[off + 14..off + 19]))
+    } else if (pts_dts_flags & 0x80) != 0 && off + 14 <= TS_PACKET_SIZE {
+        Some(parse_mpeg_ts_33(&pkt[off + 9..off + 14]))
+    } else {
+        None
+    };
+
+    if has_rai {
+        return (ts, true);
+    }
+
+    // Only scan codec-specific NAL units when PMT has identified the exact video codec.
+    if codec == VideoCodec::Unknown {
+        return (ts, false);
+    }
+    let pes_hdr_len = pkt[off + 8] as usize;
+    let es_start = off + 9 + pes_hdr_len;
+    let mut is_key = false;
+    if es_start + 4 < TS_PACKET_SIZE {
+        let es = &pkt[es_start..];
+        for w in es.windows(4) {
+            if w[0] == 0x00 && w[1] == 0x00 && w[2] == 0x01 && (w[3] & 0x80) == 0 {
+                match codec {
+                    VideoCodec::H264 => {
+                        let h264_nal = w[3] & 0x1F;
+                        if matches!(h264_nal, 5 | 7) {
+                            is_key = true;
+                            break;
+                        }
+                    }
+                    VideoCodec::Hevc => {
+                        let hevc_nal = (w[3] >> 1) & 0x3F;
+                        if matches!(hevc_nal, 19 | 20 | 21 | 32) {
+                            is_key = true;
+                            break;
+                        }
+                    }
+                    VideoCodec::Unknown => {}
+                }
+            }
+        }
+    }
+    (ts, is_key)
+}
+
+fn extract_video_codec_from_pmt(pkt: &[u8; TS_PACKET_SIZE]) -> Option<VideoCodec> {
+    let afc = (pkt[3] >> 4) & 0x03;
+    let mut offset = 4usize;
+    if afc == 2 || afc == 0 {
+        return None;
+    }
+    if afc == 3 {
+        let af_len = pkt.get(4).copied()? as usize;
+        offset = 5 + af_len;
+    }
+    let pointer = *pkt.get(offset)? as usize;
+    let table_start = offset + 1 + pointer;
+    if table_start + 12 >= TS_PACKET_SIZE || pkt[table_start] != 0x02 {
+        return None;
+    }
+    let section_len =
+        (((pkt[table_start + 1] & 0x0F) as usize) << 8) | (pkt[table_start + 2] as usize);
+    let prog_info_len =
+        (((pkt[table_start + 10] & 0x0F) as usize) << 8) | (pkt[table_start + 11] as usize);
+    let mut i = table_start + 12 + prog_info_len;
+    let end = (table_start + 3 + section_len)
+        .saturating_sub(4)
+        .min(TS_PACKET_SIZE);
+    while i + 5 <= end {
+        let stream_type = pkt[i];
+        let es_info_len = (((pkt[i + 3] & 0x0F) as usize) << 8) | (pkt[i + 4] as usize);
+        match stream_type {
+            0x1B => return Some(VideoCodec::H264),
+            0x24 => return Some(VideoCodec::Hevc),
+            _ => {}
+        }
+        i += 5 + es_info_len;
+    }
+    None
 }
 
 fn chunk_contains_pat(bytes: &[u8]) -> bool {
@@ -762,44 +1032,17 @@ async fn serve_raw_ts(
     };
 
     let mut rx = session.raw_tx.subscribe();
-    // Snapshot a contiguous PAT-aligned prebuffer right up to the live edge (zero gap!)
-    // so libmpv probes & displays the first frame within ~200ms on Preview -> Fullscreen handoff.
+    // Snapshot a contiguous PAT-aligned 5s / up to 8MiB prebuffer right up to the live edge
+    // so libmpv immediately gets a jitter-proof cushion (absorbing 0.7–1s IPTV server bursts
+    // without ever starving or flashing "Ara bellek doluyor").
     let (prebuffer_chunks, last_sent_seq): (Vec<Arc<[u8]>>, u64) = {
         let ring = session.recent_raw.read().await;
-        if ring.is_empty() {
-            (Vec::new(), 0)
-        } else {
-            let mut bytes = 0usize;
-            let mut start_idx = ring.len();
-            let mut best_pat_idx: Option<usize> = None;
-            for idx in (0..ring.len()).rev() {
-                bytes += ring[idx].data.len();
-                if ring[idx].has_pat {
-                    best_pat_idx = Some(idx);
-                    if bytes >= PREBUFFER_TARGET_BYTES {
-                        start_idx = idx;
-                        break;
-                    }
-                }
-                start_idx = idx;
-                if bytes >= PREBUFFER_TARGET_BYTES * 2 {
-                    break;
-                }
-            }
-            let chosen = best_pat_idx.unwrap_or(start_idx);
-            let last_seq = ring.back().map(|c| c.seq).unwrap_or(0);
-            let list = ring
-                .iter()
-                .skip(chosen)
-                .map(|c| Arc::clone(&c.data))
-                .collect();
-            (list, last_seq)
-        }
+        select_prebuffer_chunks(&ring, Instant::now())
     };
 
     socket
         .write_all(
-            b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nAccept-Ranges: none\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
         )
         .await?;
     if head_only {
@@ -867,27 +1110,31 @@ async fn serve_hls_playlist(
         return serve_hls_proxy(bridge, socket, session_id, &upstream).await;
     }
 
-    // Wait up to 6s for the first complete 188-byte-aligned segment
-    let deadline = Instant::now() + Duration::from_secs(6);
+    // Wait for at least 2 complete keyframe-aligned segments (fast <0.3s when the server sends
+    // an initial burst, with a 2.5s soft fallback to 1 segment for low-burst channels) so HLS
+    // players never starve immediately after playing segment #1.
+    let soft_deadline = Instant::now() + Duration::from_millis(2500);
+    let hard_deadline = Instant::now() + Duration::from_secs(7);
     loop {
         let count = session.segments.read().await.len();
-        if count >= 1 {
+        let now = Instant::now();
+        if count >= 2 || (count >= 1 && now >= soft_deadline) {
             break;
         }
         if session.upstream_error.read().await.is_some() {
             return send_status(&mut socket, 502, "Upstream Error").await;
         }
-        let now = Instant::now();
-        if now >= deadline {
+        if now >= hard_deadline {
             return send_status(&mut socket, 504, "Stream Timeout").await;
         }
-        let remaining = deadline.saturating_duration_since(now);
+        let next_wake = if count >= 1 { soft_deadline } else { hard_deadline };
+        let remaining = next_wake.saturating_duration_since(now);
         let _ = tokio::time::timeout(remaining, session.seg_notify.notified()).await;
     }
 
     let snapshot: Vec<TsSegment> = {
         let segs = session.segments.read().await;
-        let skip = segs.len().saturating_sub(4);
+        let skip = segs.len().saturating_sub(PLAYLIST_WINDOW_SEGMENTS);
         segs.iter().skip(skip).cloned().collect()
     };
     if snapshot.is_empty() {
@@ -900,7 +1147,7 @@ async fn serve_hls_playlist(
         .map(|s| s.duration_sec.ceil() as u64)
         .max()
         .unwrap_or(3)
-        .max(2);
+        .max(4);
 
     let mut body = format!(
         "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{max_dur}\n#EXT-X-MEDIA-SEQUENCE:{first_seq}\n"
@@ -1113,6 +1360,40 @@ fn extract_query_param(query: &str, key: &str) -> Option<String> {
     None
 }
 
+fn select_prebuffer_chunks(ring: &VecDeque<RawChunk>, now: Instant) -> (Vec<Arc<[u8]>>, u64) {
+    if ring.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let mut bytes = 0usize;
+    let mut best_pat_idx: Option<usize> = None;
+    let mut fallback_idx = ring.len().saturating_sub(1);
+    for idx in (0..ring.len()).rev() {
+        let chunk = &ring[idx];
+        bytes += chunk.data.len();
+        let age = now.saturating_duration_since(chunk.received_at);
+        if chunk.has_pat {
+            best_pat_idx = Some(idx);
+        }
+        fallback_idx = idx;
+        let enough_steady = age >= PREBUFFER_TARGET_AGE && bytes >= PREBUFFER_MIN_STEADY_BYTES;
+        let enough_burst = bytes >= PREBUFFER_TARGET_BYTES;
+        if (enough_steady || enough_burst) && chunk.has_pat {
+            break;
+        }
+        if bytes >= PREBUFFER_HARD_MAX_BYTES {
+            break;
+        }
+    }
+    let chosen = best_pat_idx.unwrap_or(fallback_idx);
+    let last_seq = ring.back().map(|c| c.seq).unwrap_or(0);
+    let list = ring
+        .iter()
+        .skip(chosen)
+        .map(|c| Arc::clone(&c.data))
+        .collect();
+    (list, last_seq)
+}
+
 async fn send_status(socket: &mut TcpStream, code: u16, reason: &str) -> std::io::Result<()> {
     let msg = format!(
         "HTTP/1.1 {code} {reason}\r\nContent-Length: 0\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
@@ -1140,6 +1421,115 @@ mod tests {
     fn percent_encode_decode_roundtrip() {
         let url = "http://host:8080/live/user/pass/99.ts?a=1&b=hello%20world";
         assert_eq!(percent_decode(&percent_encode(url)), url);
+    }
+
+    #[test]
+    fn segmenter_cuts_at_video_keyframes_with_exact_pts_duration() {
+        fn make_video_pkt(pts_90khz: u64, rai: bool) -> [u8; TS_PACKET_SIZE] {
+            let mut pkt = [0xFFu8; TS_PACKET_SIZE];
+            pkt[0] = 0x47;
+            pkt[1] = 0x41; // PUSI=1, PID=0x0100
+            pkt[2] = 0x00;
+            pkt[3] = 0x30; // adaptation + payload
+            pkt[4] = 1; // adaptation length = 1
+            pkt[5] = if rai { 0x40 } else { 0x00 }; // RAI flag
+            let off = 6;
+            pkt[off] = 0x00;
+            pkt[off + 1] = 0x00;
+            pkt[off + 2] = 0x01;
+            pkt[off + 3] = 0xE0; // video stream_id
+            pkt[off + 7] = 0x80; // PTS present
+            pkt[off + 8] = 5;
+            pkt[off + 9] = (0x21 | (((pts_90khz >> 29) & 0x0E) as u8)) as u8;
+            pkt[off + 10] = ((pts_90khz >> 22) & 0xFF) as u8;
+            pkt[off + 11] = (0x01 | (((pts_90khz >> 14) & 0xFE) as u8)) as u8;
+            pkt[off + 12] = ((pts_90khz >> 7) & 0xFF) as u8;
+            pkt[off + 13] = (0x01 | (((pts_90khz << 1) & 0xFE) as u8)) as u8;
+            pkt
+        }
+
+        let mut seg = TsSegmenter::new();
+        let mut raw = Vec::new();
+        // Feed 5 seconds of 1-second GOPs (~80KB/s) in one instant burst!
+        for sec in 0..=5u64 {
+            raw.extend_from_slice(&make_video_pkt(sec * 90_000, true));
+            for _ in 0..420 {
+                let mut pad = [0x00u8; TS_PACKET_SIZE];
+                pad[0] = 0x47;
+                pad[1] = 0x01;
+                pad[2] = 0x00;
+                pad[3] = 0x10;
+                raw.extend_from_slice(&pad);
+            }
+        }
+        let produced = seg.push(&raw);
+        // Must produce 2 clean 2.0-second segments (not 0.5s wall-clock fake durations!)
+        assert_eq!(produced.len(), 2);
+        assert!((produced[0].duration_sec - 2.0).abs() < 0.05);
+        assert!((produced[1].duration_sec - 2.0).abs() < 0.05);
+
+        // Regression test: B-frame backwards PTS dip right after a keyframe must NOT cut a stub segment.
+        let mut bseg = TsSegmenter::new();
+        let mut braw = Vec::new();
+        braw.extend_from_slice(&make_video_pkt(90_000, true)); // IDR PTS = 1.00s
+        for _ in 0..420 {
+            let mut pad = [0x00u8; TS_PACKET_SIZE];
+            pad[0] = 0x47;
+            pad[1] = 0x01;
+            pad[2] = 0x00;
+            pad[3] = 0x10;
+            braw.extend_from_slice(&pad);
+        }
+        // B-frame arrives with PTS = 0.96s (< 1.00s) and RAI=true
+        braw.extend_from_slice(&make_video_pkt(86_400, true));
+        assert!(bseg.push(&braw).is_empty(), "B-frame PTS dip must not emit a broken stub segment");
+
+        // Regression test: H.264 non-IDR P-frame (0x41 -> shifted == 32 HEVC VPS!) MUST NOT be
+        // misclassified as a keyframe.
+        let mut p_pkt = make_video_pkt(270_000, false);
+        p_pkt[20] = 0x00;
+        p_pkt[21] = 0x00;
+        p_pkt[22] = 0x01;
+        p_pkt[23] = 0x41; // H.264 non-IDR slice (NAL type 1, nal_ref_idc 2)
+        let (_, is_key_h264) = inspect_video_pes_packet(&p_pkt, VideoCodec::H264);
+        let (_, is_key_unknown) = inspect_video_pes_packet(&p_pkt, VideoCodec::Unknown);
+        assert!(!is_key_h264, "H.264 P-frame 0x41 must never trigger keyframe cut");
+        assert!(!is_key_unknown, "Unknown codec must not trigger NAL keyframe cut");
+    }
+
+    #[test]
+    fn prebuffer_preserves_full_burst_and_caps_steady_age() {
+        let now = Instant::now();
+        // Case 1: Initial fast burst (10 MiB arriving within 200ms) -> delivers >= 8 MiB PAT-aligned.
+        let mut burst = VecDeque::new();
+        let chunk_data: Arc<[u8]> = Arc::from(vec![0u8; 512 * 1024]);
+        for seq in 1..=20u64 {
+            burst.push_back(RawChunk {
+                seq,
+                data: Arc::clone(&chunk_data),
+                has_pat: seq % 2 == 0,
+                received_at: now - Duration::from_millis(100),
+            });
+        }
+        let (selected, last_seq) = select_prebuffer_chunks(&burst, now);
+        assert_eq!(last_seq, 20);
+        let total_bytes: usize = selected.iter().map(|c| c.len()).sum();
+        assert!(total_bytes >= PREBUFFER_TARGET_BYTES);
+
+        // Case 2: Steady 720p stream (300 KB/s for 12s) -> caps around 5s instead of 12s.
+        let mut steady = VecDeque::new();
+        let small: Arc<[u8]> = Arc::from(vec![0u8; 300 * 1024]);
+        for sec in 0..12u64 {
+            steady.push_back(RawChunk {
+                seq: sec + 1,
+                data: Arc::clone(&small),
+                has_pat: true,
+                received_at: now - Duration::from_secs(12 - sec),
+            });
+        }
+        let (steady_sel, steady_last) = select_prebuffer_chunks(&steady, now);
+        assert_eq!(steady_last, 12);
+        assert!(steady_sel.len() >= 5 && steady_sel.len() <= 7);
     }
 
     #[test]

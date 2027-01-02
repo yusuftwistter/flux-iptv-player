@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { Clapperboard, Clock, Film, Loader2, Sparkles, Star, Users } from 'lucide-react';
 import { api, isTauriRuntime } from '@/services/api';
 import { useAppStore } from '@/store/useAppStore';
@@ -27,8 +28,23 @@ export const AiMediaInsightCard: React.FC<Props> = ({
   cast,
   duration,
 }) => {
-  const { activeProfileId, settings, playAiRecommendation, setActiveTab, closeVodDetail, closeSeriesDetail } =
-    useAppStore();
+  const {
+    activeProfileId,
+    aiProvider,
+    playAiRecommendation,
+    setActiveTab,
+    closeVodDetail,
+    closeSeriesDetail,
+  } = useAppStore(
+    useShallow((s) => ({
+      activeProfileId: s.activeProfileId,
+      aiProvider: s.settings.aiProvider,
+      playAiRecommendation: s.playAiRecommendation,
+      setActiveTab: s.setActiveTab,
+      closeVodDetail: s.closeVodDetail,
+      closeSeriesDetail: s.closeSeriesDetail,
+    })),
+  );
   const [insight, setInsight] = useState<AiMediaInsight | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -187,7 +203,7 @@ export const AiMediaInsightCard: React.FC<Props> = ({
           )}
 
           {/* Subtle upgrade tip when using local engine */}
-          {(!settings.aiProvider || settings.aiProvider === 'local') && (
+          {(!aiProvider || aiProvider === 'local') && (
             <div className="flex items-center justify-between border-t border-white/5 pt-2 text-[10px] text-slate-400">
               <span>Bu özet katalogdan hemen üretilir. Daha uzun eleştiri için Gemini veya Ollama bağlanabilir.</span>
               <button

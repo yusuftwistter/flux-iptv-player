@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   CheckCircle2,
@@ -19,6 +19,7 @@ import { formatDuration } from '@/utils/format';
 import { isCategoryLocked } from '@/utils/parental';
 import { TrailerModal } from '@/components/common/TrailerModal';
 import { AiMediaInsightCard } from '@/components/ai/AiMediaInsightCard';
+import { PosterImage } from '@/components/common/PosterImage';
 import type { Category, SortOrder } from '@/types/iptv';
 
 export const VodPage: React.FC = () => {
@@ -83,6 +84,7 @@ export const VodPage: React.FC = () => {
   );
 
   const [trailerOpen, setTrailerOpen] = useState(false);
+  const loadingMoreRef = useRef(false);
   const [showHiddenCats, setShowHiddenCats] = useState(false);
   const [pinPromptCat, setPinPromptCat] = useState<Category | null>(null);
   const [pinInput, setPinInput] = useState('');
@@ -214,8 +216,15 @@ export const VodPage: React.FC = () => {
           className="flex-1 overflow-y-auto p-5"
           onScroll={(e) => {
             const el = e.currentTarget;
-            if (vodHasMore && el.scrollHeight - el.scrollTop - el.clientHeight < 600) {
-              void loadVodItems(true);
+            if (
+              vodHasMore &&
+              !loadingMoreRef.current &&
+              el.scrollHeight - el.scrollTop - el.clientHeight < 1400
+            ) {
+              loadingMoreRef.current = true;
+              void loadVodItems(true).finally(() => {
+                loadingMoreRef.current = false;
+              });
             }
           }}
         >
@@ -226,7 +235,7 @@ export const VodPage: React.FC = () => {
           ) : (
             <>
               <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-                {vodItems.map((vod) => {
+                {vodItems.map((vod, idx) => {
                 const hasProgress = Boolean(vod.progressSec && vod.progressSec > 10);
                 const pct =
                   hasProgress && vod.durationSec && vod.durationSec > 0
@@ -242,20 +251,13 @@ export const VodPage: React.FC = () => {
                     }}
                     className="perf-poster-card group cursor-pointer overflow-hidden rounded-2xl border border-slate-800/80 bg-slate-900/60 transition hover:border-indigo-500/60 hover:-translate-y-0.5"
                   >
-                    <div className="relative aspect-[2/3] w-full overflow-hidden bg-slate-950">
-                      {vod.poster ? (
-                        <img
-                          src={vod.poster}
-                          alt={vod.name}
-                          loading="lazy"
-                          decoding="async"
-                          className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
-                        />
-                      ) : (
-                        <div className="flex h-full items-center justify-center text-slate-700">
-                          <Film className="h-10 w-10" />
-                        </div>
-                      )}
+                    <div className="relative aspect-[2/3] w-full overflow-hidden bg-slate-900">
+                      <PosterImage
+                        src={vod.poster}
+                        alt={vod.name}
+                        kind="vod"
+                        eager={idx < 24}
+                      />
                       {vod.rating && (
                         <span className="absolute left-2 top-2 rounded-md bg-black/80 px-1.5 py-0.5 text-[10px] font-bold text-amber-400">
                           ★ {vod.rating}
@@ -326,24 +328,12 @@ export const VodPage: React.FC = () => {
             className="relative flex max-h-[85vh] w-full max-w-2xl overflow-hidden rounded-3xl border border-slate-700/80 bg-[#0d121f] shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Dynamic Ambient Glow from movie poster/backdrop */}
-            {settings.ambientGlow !== false &&
-              (selectedVodDetail?.backdrop || selectedVod.poster) && (
-                <div
-                  className="pointer-events-none absolute inset-0 opacity-15 blur-xl"
-                  style={{
-                    backgroundImage: `url(${selectedVodDetail?.backdrop || selectedVod.poster})`,
-                    backgroundSize: 'cover',
-                    backgroundPosition: 'center',
-                  }}
-                />
-              )}
             <button
               onClick={() => {
                 setTrailerOpen(false);
                 closeVodDetail();
               }}
-              className="absolute right-4 top-4 z-20 rounded-xl bg-slate-900/80 p-2 text-slate-400 hover:text-white"
+              className="absolute right-4 top-4 z-20 rounded-xl bg-slate-900/85 p-2 text-slate-400 hover:text-white"
             >
               <X className="h-4 w-4" />
             </button>
@@ -362,7 +352,17 @@ export const VodPage: React.FC = () => {
               )}
             </div>
 
-            <div className="relative z-10 flex flex-1 flex-col justify-between overflow-y-auto p-6">
+            <div
+              className="relative z-10 flex flex-1 flex-col justify-between overflow-y-auto overscroll-contain p-6"
+              style={
+                settings.ambientGlow !== false
+                  ? {
+                      background:
+                        'radial-gradient(ellipse 85% 55% at 10% 0%, rgba(56, 189, 248, 0.08), transparent 65%), #0d121f',
+                    }
+                  : { backgroundColor: '#0d121f' }
+              }
+            >
               <div>
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
                   {selectedVod.rating && Number(selectedVod.rating) > 0 && (

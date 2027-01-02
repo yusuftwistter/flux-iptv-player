@@ -183,6 +183,8 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
     let started = false;
     let disposed = false;
     let loadTimer: number | null = null;
+    let waitingTimer: number | null = null;
+    let fallbackToHlsJs: (() => void) | null = null;
 
     const armTimeout = () => {
       if (loadTimer !== null) window.clearTimeout(loadTimer);
@@ -203,6 +205,10 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
       if (disposed) return;
       started = true;
       if (loadTimer !== null) window.clearTimeout(loadTimer);
+      if (waitingTimer !== null) {
+        window.clearTimeout(waitingTimer);
+        waitingTimer = null;
+      }
       setLoading(false);
       setHasVideo(true);
       setPaused(false);
@@ -212,18 +218,36 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
       if (disposed || video.paused) return;
       started = true;
       if (loadTimer !== null) window.clearTimeout(loadTimer);
+      if (waitingTimer !== null) {
+        window.clearTimeout(waitingTimer);
+        waitingTimer = null;
+      }
       setLoading(false);
       setHasVideo(true);
       setError(null);
     };
     const onWaiting = () => {
-      if (!disposed) setLoading(true);
+      if (disposed) return;
+      if (!started) {
+        setLoading(true);
+        return;
+      }
+      if (waitingTimer !== null) window.clearTimeout(waitingTimer);
+      waitingTimer = window.setTimeout(() => {
+        if (!disposed) setLoading(true);
+      }, 450);
     };
     const onPause = () => {
       if (!disposed) setPaused(true);
     };
     const onError = () => {
       if (disposed) return;
+      if (!started && fallbackToHlsJs) {
+        const runFallback = fallbackToHlsJs;
+        fallbackToHlsJs = null;
+        runFallback();
+        return;
+      }
       if (loadTimer !== null) window.clearTimeout(loadTimer);
       setLoading(false);
       setHasVideo(false);
@@ -240,37 +264,40 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
       if (disposed) return;
       armTimeout();
 
-      const tryNativePlay = () => {
-        video.src = hlsUrl;
+      const safeVideoPlay = () => {
         video.volume = volumeRef.current;
         video.muted = mutedRef.current;
-        video.play().catch(() => {
+        video.play().catch((err: unknown) => {
           if (disposed) return;
-          video.muted = true;
-          setMuted(true);
-          video.play().catch(() => {});
+          const name = err instanceof Error ? err.name : '';
+          // Only mute if the webview explicitly blocked unmuted autoplay; never mute on AbortError.
+          if (name === 'NotAllowedError') {
+            video.muted = true;
+            setMuted(true);
+            video.play().catch(() => {});
+          }
         });
       };
 
-      if (Hls.isSupported()) {
+      const startHlsJs = () => {
+        if (disposed) return;
+        fallbackToHlsJs = null;
         hls = new Hls({
           enableWorker: true,
-          maxBufferLength: 10,
-          maxMaxBufferLength: 20,
-          liveSyncDurationCount: 2,
+          lowLatencyMode: false,
+          maxBufferLength: 16,
+          maxMaxBufferLength: 30,
+          liveSyncDurationCount: 3,
+          liveMaxLatencyDurationCount: 6,
+          maxBufferHole: 0.8,
+          nudgeOffset: 0.2,
+          nudgeMaxRetry: 10,
         });
         hls.loadSource(hlsUrl);
         hls.attachMedia(video);
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (disposed) return;
-          video.volume = volumeRef.current;
-          video.muted = mutedRef.current;
-          video.play().catch(() => {
-            if (disposed) return;
-            video.muted = true;
-            setMuted(true);
-            video.play().catch(() => {});
-          });
+          safeVideoPlay();
         });
         hls.on(Hls.Events.ERROR, (_event, data) => {
           if (!data.fatal || disposed) return;
@@ -288,11 +315,39 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
             setError('Bu yayın formatı önizlemede açılamadı; Tam Ekran (libmpv GPU) ile izleyebilirsiniz.');
           }
         });
-      } else if (
-        video.canPlayType('application/vnd.apple.mpegurl') ||
-        video.canPlayType('application/x-mpegURL')
-      ) {
-        tryNativePlay();
+      };
+
+      const isDirectTs = /\/stream\/\d+\.ts(\?|$)/i.test(hlsUrl);
+      const isLinuxWebKit =
+        isTauriRuntime() &&
+        typeof navigator !== 'undefined' &&
+        /linux/i.test(navigator.userAgent || navigator.platform || '');
+
+      // On Linux WebKitGTK, canPlayType() returns "" even though GStreamer natively decodes
+      // continuous MPEG-TS (`/stream/<id>.ts`) and native HLS with full MP2/AC-3/E-AC-3/AAC
+      // audio + VA-API GPU acceleration (bypassing hls.js MSE limitations completely).
+      const supportsNativeHls =
+        isLinuxWebKit ||
+        Boolean(
+          video.canPlayType('application/vnd.apple.mpegurl') ||
+            video.canPlayType('application/x-mpegURL'),
+        );
+
+      if (isDirectTs) {
+        video.src = hlsUrl;
+        safeVideoPlay();
+      } else if (supportsNativeHls) {
+        if (Hls.isSupported()) {
+          fallbackToHlsJs = () => {
+            video.removeAttribute('src');
+            video.load();
+            startHlsJs();
+          };
+        }
+        video.src = hlsUrl;
+        safeVideoPlay();
+      } else if (Hls.isSupported()) {
+        startHlsJs();
       } else {
         if (loadTimer !== null) window.clearTimeout(loadTimer);
         setLoading(false);
@@ -317,7 +372,8 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
               return;
             }
             bridgeSessionId = res.sessionId;
-            startPlayback(res.localUrl);
+            const cacheBust = `${res.localUrl}${res.localUrl.includes('?') ? '&' : '?'}t=${Date.now()}`;
+            startPlayback(cacheBust);
           })
           .catch(() => {
             if (disposed) return;
@@ -333,6 +389,7 @@ export const ChannelPreviewPlayer: React.FC<Props> = ({
       disposed = true;
       window.clearTimeout(startDelay);
       if (loadTimer !== null) window.clearTimeout(loadTimer);
+      if (waitingTimer !== null) window.clearTimeout(waitingTimer);
       video.removeEventListener('playing', onPlaying);
       video.removeEventListener('canplay', onCanPlay);
       video.removeEventListener('waiting', onWaiting);

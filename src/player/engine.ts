@@ -68,6 +68,14 @@ class FluxPlayerEngine {
   private loadSeq = 0;
   private loadWatchdog: ReturnType<typeof setTimeout> | null = null;
   private loadTimedOut = false;
+  private lastMpvLoadReq: {
+    url: string;
+    userAgent: string | null;
+    startSec: number | null;
+    deinterlace: boolean;
+  } | null = null;
+  private initialRetryCount = 0;
+  private initialRetryPending = false;
 
   private videoEl: HTMLVideoElement | null = null;
   private hls: Hls | null = null;
@@ -195,12 +203,50 @@ class FluxPlayerEngine {
         this.lastStats = nextStats;
 
         const buffering =
-          st.buffering || (!st.idleActive && st.width === 0 && st.timePos === 0 && !st.lastError);
-        const started = st.width > 0 || st.timePos > 0.2;
+          st.buffering || (!st.idleActive && st.width === 0 && !st.lastError);
+        const started = st.width > 0;
         stillStarting = !started && !st.lastError && !this.loadTimedOut;
+
+        // If the CDN dropped the very first TCP SYN (fast 4s connect timeout), silently
+        // retry up to 2 times before surfacing an error so playback starts seamlessly.
+        if (this.initialRetryPending) {
+          stillStarting = true;
+          return;
+        }
+        if (
+          !started &&
+          st.lastError &&
+          this.lastMpvLoadReq &&
+          this.initialRetryCount < 2 &&
+          !this.loadTimedOut
+        ) {
+          this.initialRetryPending = true;
+          this.initialRetryCount += 1;
+          const retrySeq = this.loadSeq;
+          const req = this.lastMpvLoadReq;
+          this.emit({ buffering: true, error: null });
+          setTimeout(() => {
+            if (retrySeq !== this.loadSeq || this.engineType !== 'libmpv') {
+              this.initialRetryPending = false;
+              return;
+            }
+            void api
+              .mpvLoad(req)
+              .catch(() => {})
+              .finally(() => {
+                this.initialRetryPending = false;
+              });
+          }, 350);
+          stillStarting = true;
+          return;
+        }
+
         if (started || st.lastError) {
           this.clearLoadWatchdog();
-          if (started) this.loadTimedOut = false;
+          if (started) {
+            this.loadTimedOut = false;
+            this.initialRetryCount = 0;
+          }
         }
 
         const now = Date.now();
@@ -298,6 +344,9 @@ class FluxPlayerEngine {
   public async load(opts: LoadOptions): Promise<void> {
     const seq = ++this.loadSeq;
     this.detailsLoadedForCurrentStream = false;
+    this.initialRetryCount = 0;
+    this.initialRetryPending = false;
+    this.lastMpvLoadReq = null;
     this.lastTracks = [];
     this.lastLocalTrackAt = 0;
     this.lastStats = {
@@ -312,7 +361,7 @@ class FluxPlayerEngine {
     this.emit({
       buffering: true,
       error: null,
-      timePos: opts.startSec ?? 0,
+      timePos: 0,
       duration: 0,
       paused: false,
       tracks: [],
@@ -332,12 +381,14 @@ class FluxPlayerEngine {
       let loaded = false;
       for (const url of candidates) {
         try {
-          await api.mpvLoad({
+          const req = {
             url,
             userAgent: opts.userAgent ?? null,
             startSec: opts.startSec ?? null,
             deinterlace: opts.settings.deinterlace,
-          });
+          };
+          await api.mpvLoad(req);
+          this.lastMpvLoadReq = req;
           loaded = true;
           break;
         } catch {
@@ -396,7 +447,7 @@ class FluxPlayerEngine {
         buffering: false,
         error: 'Yayın yüklenemedi. Kanalı yeniden deneyin.',
       });
-    }, 15000);
+    }, 22000);
   }
 
   private clearLoadWatchdog(): void {
@@ -636,7 +687,7 @@ class FluxPlayerEngine {
     this.emit({ timePos: optimistic });
 
     if (this.engineType === 'libmpv') {
-      await api.mpvCommand(['seek', String(deltaSec), 'relative', 'keyframes']).catch(() => {});
+      await api.mpvCommand(['seek', String(deltaSec), 'relative+keyframes']).catch(() => {});
     } else if (this.videoEl) {
       this.videoEl.currentTime = optimistic;
     }
@@ -649,7 +700,7 @@ class FluxPlayerEngine {
     this.emit({ timePos: safe });
 
     if (this.engineType === 'libmpv') {
-      await api.mpvCommand(['seek', String(safe), 'absolute', 'keyframes']).catch(() => {});
+      await api.mpvCommand(['seek', String(safe), 'absolute+keyframes']).catch(() => {});
     } else if (this.videoEl) {
       this.videoEl.currentTime = safe;
     }
@@ -764,6 +815,9 @@ class FluxPlayerEngine {
   public async stop(): Promise<void> {
     this.loadSeq += 1;
     this.loadTimedOut = false;
+    this.initialRetryCount = 0;
+    this.initialRetryPending = false;
+    this.lastMpvLoadReq = null;
     this.clearLoadWatchdog();
     this.stopMpvPolling();
     if (this.engineType === 'libmpv') {
