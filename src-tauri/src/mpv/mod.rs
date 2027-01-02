@@ -356,6 +356,23 @@ pub struct MpvController {
     recording_path: Mutex<Option<String>>,
 }
 
+#[cfg(not(target_os = "windows"))]
+fn resolve_linux_hwdec(requested: &str, render_api: bool) -> String {
+    if !render_api {
+        return requested.to_string();
+    }
+    // On Linux `vo=libmpv` OpenGL (Wayland subsurface / GtkGLArea), zero-copy VA-API DMA-BUF
+    // import can produce tiled/red scanline corruption on Intel Arc (Xe2 Battlemage Tile4/CCS)
+    // and some NVIDIA/AMD drivers on 1080p/720p NV12 streams. Copy-back (`auto-copy` /
+    // `vaapi-copy` / `nvdec-copy`) still decodes 100% on the GPU while detiling cleanly.
+    match requested.trim() {
+        "" | "auto" | "auto-safe" => "auto-copy".to_string(),
+        "vaapi" => "vaapi-copy".to_string(),
+        "nvdec" => "nvdec-copy".to_string(),
+        other => other.to_string(),
+    }
+}
+
 fn ensure_mpv_numeric_locale() {
     // glibc LC_NUMERIC is 1; the MSVC CRT uses 4. Only the numeric locale changes.
     #[cfg(unix)]
@@ -550,10 +567,16 @@ impl MpvController {
             ("direct3d", None, "no"),
         ];
         #[cfg(not(target_os = "windows"))]
+        let effective_hwdec = resolve_linux_hwdec(hwdec, render_api);
+        #[cfg(not(target_os = "windows"))]
         let vo_attempts: Vec<(&str, Option<&str>, &str)> = if render_api {
-            vec![("libmpv", None, hwdec), ("libmpv", None, "no")]
+            vec![("libmpv", None, effective_hwdec.as_str()), ("libmpv", None, "no")]
         } else {
-            vec![("gpu", None, hwdec), ("gpu", None, "no"), ("x11", None, "no")]
+            vec![
+                ("gpu", None, effective_hwdec.as_str()),
+                ("gpu", None, "no"),
+                ("x11", None, "no"),
+            ]
         };
         #[cfg(target_os = "windows")]
         let _ = render_api;

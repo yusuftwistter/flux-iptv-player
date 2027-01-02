@@ -641,21 +641,35 @@ impl XtreamClient {
                 let Some(ep_arr) = episodes_obj.get(season_key).and_then(|v| v.as_array()) else {
                     continue;
                 };
-                let mut episodes = Vec::new();
+                let mut raw_counts: HashMap<i64, usize> = HashMap::new();
                 for ep in ep_arr {
+                    let n = json_i64(ep, "episode_num");
+                    *raw_counts.entry(n).or_insert(0) += 1;
+                }
+
+                let mut episodes = Vec::new();
+                for (idx, ep) in ep_arr.iter().enumerate() {
                     let ep_id = match json_str(ep, "id") {
                         Some(id) => id,
                         None => continue,
                     };
-                    let ep_num = json_i64(ep, "episode_num");
+                    let raw_ep_num = json_i64(ep, "episode_num");
                     let ext = json_str(ep, "container_extension").unwrap_or_else(|| "mp4".into());
                     let stream_url = format!(
                         "{}/series/{}/{}/{}.{}",
                         self.server, self.username, self.password, ep_id, ext
                     );
                     let info = ep.get("info");
-                    let title = json_str(ep, "title")
-                        .unwrap_or_else(|| format!("Bölüm {ep_num}"));
+                    let raw_title = json_str(ep, "title");
+                    let is_dup = raw_counts.get(&raw_ep_num).copied().unwrap_or(0) > 1;
+                    let ep_num = resolve_episode_number(
+                        season_num,
+                        raw_ep_num,
+                        is_dup,
+                        raw_title.as_deref().unwrap_or(""),
+                        (idx + 1) as i64,
+                    );
+                    let title = raw_title.unwrap_or_else(|| format!("Bölüm {ep_num}"));
                     let plot = info.and_then(|i| json_str(i, "plot"));
                     let duration = info.and_then(|i| json_str(i, "duration"));
                     let duration_secs = info
@@ -663,6 +677,7 @@ impl XtreamClient {
                         .filter(|&d| d > 0);
                     let thumbnail = info
                         .and_then(|i| json_str(i, "movie_image"))
+                        .or_else(|| backdrop.clone())
                         .or_else(|| updated_series.poster.clone());
                     let (prog, total) = progress_map
                         .get(&ep_id)
@@ -685,7 +700,11 @@ impl XtreamClient {
                         total_duration_sec: total,
                     });
                 }
-                episodes.sort_by_key(|e| e.episode_num);
+                episodes.sort_by(|a, b| {
+                    a.episode_num
+                        .cmp(&b.episode_num)
+                        .then_with(|| a.id.parse::<i64>().unwrap_or(0).cmp(&b.id.parse::<i64>().unwrap_or(0)))
+                });
                 seasons.push(Season {
                     season_number: season_num,
                     name: format!("Sezon {season_num}"),
@@ -754,5 +773,173 @@ impl XtreamClient {
         }
 
         Ok(out)
+    }
+}
+
+/// Extract `(optional_season, episode_number)` from common IPTV episode titles like:
+/// - `Gönül Dağı (Son bölüm) - S05E12 - 12. Bölüm`
+/// - `Breaking Bad - S02 E08`
+/// - `Dizi - 5x12`
+/// - `Kurtlar Vadisi - 45. Bölüm` / `Bölüm 45` / `Episode 7` / `Ep. 7`
+fn extract_episode_num_from_title(title: &str) -> Option<(Option<i64>, i64)> {
+    let bytes = title.as_bytes();
+    let len = bytes.len();
+
+    // Pattern 1: S<season>[optional space/sep]E<episode> (e.g. S05E12, S5 E13)
+    for i in 0..len {
+        if !matches!(bytes[i], b's' | b'S') {
+            continue;
+        }
+        if i > 0 && bytes[i - 1].is_ascii_alphanumeric() {
+            continue;
+        }
+        let mut j = i + 1;
+        let s_start = j;
+        while j < len && bytes[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j == s_start || j - s_start > 3 {
+            continue;
+        }
+        let season_val = title[s_start..j].parse::<i64>().ok()?;
+        while j < len && matches!(bytes[j], b' ' | b'-' | b'_' | b'.') {
+            j += 1;
+        }
+        if j >= len || !matches!(bytes[j], b'e' | b'E') {
+            continue;
+        }
+        j += 1;
+        let e_start = j;
+        while j < len && bytes[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j == e_start || j - e_start > 4 {
+            continue;
+        }
+        if j < len && bytes[j].is_ascii_alphanumeric() {
+            continue;
+        }
+        if let Ok(ep_val) = title[e_start..j].parse::<i64>() {
+            if ep_val > 0 {
+                return Some((Some(season_val), ep_val));
+            }
+        }
+    }
+
+    // Pattern 2: <season>x<episode> (e.g. 5x12)
+    for i in 0..len {
+        if !matches!(bytes[i], b'x' | b'X') || i == 0 || i + 1 >= len {
+            continue;
+        }
+        if !bytes[i - 1].is_ascii_digit() || !bytes[i + 1].is_ascii_digit() {
+            continue;
+        }
+        let mut s_start = i - 1;
+        while s_start > 0 && bytes[s_start - 1].is_ascii_digit() {
+            s_start -= 1;
+        }
+        if s_start > 0 && bytes[s_start - 1].is_ascii_alphanumeric() {
+            continue;
+        }
+        let mut e_end = i + 1;
+        while e_end < len && bytes[e_end].is_ascii_digit() {
+            e_end += 1;
+        }
+        if e_end < len && bytes[e_end].is_ascii_alphanumeric() {
+            continue;
+        }
+        if i - s_start <= 3 && e_end - (i + 1) <= 4 {
+            if let (Ok(sv), Ok(ev)) = (
+                title[s_start..i].parse::<i64>(),
+                title[i + 1..e_end].parse::<i64>(),
+            ) {
+                if sv > 0 && sv <= 99 && ev > 0 {
+                    return Some((Some(sv), ev));
+                }
+            }
+        }
+    }
+
+    // Pattern 3: `<N>. Bölüm` / `Bölüm <N>` / `Episode <N>` / `Ep <N>`
+    let lower = title.to_lowercase();
+    let tokens: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    for win in tokens.windows(2) {
+        let (a, b) = (win[0], win[1]);
+        if matches!(b, "bölüm" | "bolum") {
+            if let Ok(n) = a.parse::<i64>() {
+                if (1..=9999).contains(&n) {
+                    return Some((None, n));
+                }
+            }
+        }
+        if matches!(a, "bölüm" | "bolum" | "episode" | "ep") {
+            if let Ok(n) = b.parse::<i64>() {
+                if (1..=9999).contains(&n) {
+                    return Some((None, n));
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn resolve_episode_number(
+    season_num: i64,
+    raw_ep_num: i64,
+    raw_is_duplicate: bool,
+    title: &str,
+    fallback_index: i64,
+) -> i64 {
+    if let Some((title_season, title_ep)) = extract_episode_num_from_title(title) {
+        // Explicit SxxEyy matching this season is always authoritative (fixes providers
+        // that leave `episode_num` stuck at a single number like 10 for every episode).
+        if title_season == Some(season_num) {
+            return title_ep;
+        }
+        if raw_ep_num <= 0 || raw_is_duplicate {
+            return title_ep;
+        }
+        // Explicit "12. Bölüm" / "Episode 12" also wins when provider metadata disagrees.
+        if title_season.is_none() {
+            return title_ep;
+        }
+    }
+    if raw_ep_num > 0 {
+        raw_ep_num
+    } else {
+        fallback_index
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixes_stuck_provider_episode_numbers_from_title() {
+        assert_eq!(
+            resolve_episode_number(5, 10, true, "Gönül Dağı (Son bölüm) - S05E12 - 12. Bölüm", 1),
+            12
+        );
+        assert_eq!(
+            resolve_episode_number(5, 10, true, "Gönül Dağı (Son bölüm) - S05E13 - 13. Bölüm", 2),
+            13
+        );
+        assert_eq!(
+            resolve_episode_number(5, 10, true, "Gönül Dağı (Son bölüm) - S05E15 - 15. Bölüm", 3),
+            15
+        );
+        assert_eq!(
+            resolve_episode_number(2, 0, true, "Kurtlar Vadisi - 45. Bölüm", 1),
+            45
+        );
+        assert_eq!(
+            resolve_episode_number(1, 3, false, "Pilot", 3),
+            3
+        );
     }
 }

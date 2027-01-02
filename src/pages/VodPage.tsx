@@ -477,7 +477,7 @@ export const VodPage: React.FC = () => {
 
       {pinPromptCat && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
           onClick={() => setPinPromptCat(null)}
         >
           <form

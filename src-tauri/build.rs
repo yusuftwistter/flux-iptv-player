@@ -1,9 +1,7 @@
-use std::env;
-use std::fs::File;
-use std::io::{Read, Write};
-use std::path::PathBuf;
-
-fn compress_asset(src: &PathBuf, dst: &PathBuf) {
+#[cfg(target_os = "windows")]
+fn compress_asset(src: &std::path::PathBuf, dst: &std::path::PathBuf) {
+    use std::fs::File;
+    use std::io::{Read, Write};
     let mut input = Vec::new();
     if let Ok(mut f) = File::open(src) {
         let _ = f.read_to_end(&mut input);
@@ -19,8 +17,8 @@ fn compress_asset(src: &PathBuf, dst: &PathBuf) {
 fn main() {
     #[cfg(target_os = "windows")]
     {
-        let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-        let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+        let manifest_dir = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+        let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
         let mpv_src = manifest_dir.join("lib").join("libmpv-2.dll");
 
         println!("cargo:rerun-if-changed=lib/libmpv-2.dll");

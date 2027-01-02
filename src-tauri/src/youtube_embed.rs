@@ -4,11 +4,16 @@
 //! gives the iframe a normal `http://127.0.0.1` origin. Windows keeps the
 //! direct embed URL.
 
+#[cfg(target_os = "linux")]
 use std::io::{Read, Write};
+#[cfg(target_os = "linux")]
 use std::net::{TcpListener, TcpStream};
+#[cfg(target_os = "linux")]
 use std::sync::OnceLock;
+#[cfg(target_os = "linux")]
 use std::thread;
 
+#[cfg(target_os = "linux")]
 static EMBED_PORT: OnceLock<u16> = OnceLock::new();
 
 fn valid_video_id(id: &str) -> bool {
@@ -18,6 +23,7 @@ fn valid_video_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+#[cfg(target_os = "linux")]
 fn embed_page(video_id: &str, port: u16, initial_vol: Option<u8>, initial_muted: bool) -> String {
     let vol_js = match initial_vol {
         Some(v) => v.min(100).to_string(),
@@ -83,6 +89,7 @@ fn embed_page(video_id: &str, port: u16, initial_vol: Option<u8>, initial_muted:
     )
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn parse_query_vol(query: &str) -> (Option<u8>, bool) {
     let mut vol: Option<u8> = None;
     let mut muted = false;
@@ -104,6 +111,7 @@ fn parse_query_vol(query: &str) -> (Option<u8>, bool) {
     (vol, muted)
 }
 
+#[cfg(target_os = "linux")]
 fn write_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) {
     let response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nReferrer-Policy: strict-origin-when-cross-origin\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
@@ -113,6 +121,7 @@ fn write_response(stream: &mut TcpStream, status: &str, content_type: &str, body
     let _ = stream.flush();
 }
 
+#[cfg(target_os = "linux")]
 fn handle_client(mut stream: TcpStream) {
     let mut buf = [0_u8; 2048];
     let Ok(n) = stream.read(&mut buf) else {

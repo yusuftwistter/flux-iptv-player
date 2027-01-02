@@ -525,7 +525,9 @@ export const VideoPlayerOverlay: React.FC = () => {
         break;
       }
       case 'Escape':
-        if (showClockPicker) setShowClockPicker(false);
+        if (showTracksMenu) setShowTracksMenu(false);
+        else if (showVideoMenu) setShowVideoMenu(false);
+        else if (showClockPicker) setShowClockPicker(false);
         else if (showChannelDrawer) setShowChannelDrawer(false);
         else if (showEpgDrawerInPlayer) setShowEpgDrawerInPlayer(false);
         else if (isFullscreen) void toggleFullscreen();
@@ -732,6 +734,13 @@ export const VideoPlayerOverlay: React.FC = () => {
         isWebEngine || !hasVideoFrame ? 'bg-[#05070c]' : 'mpv-transparent-stage'
       } ${!hudVisible ? 'cursor-none' : ''}`}
       onMouseMove={() => bumpHud(false)}
+      onClick={() => {
+        if (showTracksMenu) setShowTracksMenu(false);
+        if (showVideoMenu) setShowVideoMenu(false);
+        if (showClockPicker) setShowClockPicker(false);
+        if (showChannelDrawer) setShowChannelDrawer(false);
+        if (showEpgDrawerInPlayer) setShowEpgDrawerInPlayer(false);
+      }}
       onDoubleClick={() => void toggleFullscreen()}
     >
       <video

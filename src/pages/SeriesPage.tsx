@@ -298,7 +298,9 @@ export const SeriesPage: React.FC = () => {
                           <img
                             src={ep.thumbnail}
                             alt={ep.title}
-                            className="h-full w-full object-cover opacity-80 group-hover:opacity-100"
+                            loading="lazy"
+                            decoding="async"
+                            className="h-full w-full object-cover object-top opacity-80 group-hover:opacity-100"
                           />
                         ) : (
                           <div className="flex h-full items-center justify-center text-slate-700">
